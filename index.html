@@ -605,7 +605,7 @@ const AUTHERR={
   bad_google:'Googleの確認ができませんでした。もう一度ログインしてください。',
   wrong_domain:'学校のアカウント(@gl.pen-kanagawa.ed.jp)でログインしてください。',
   not_school_id:'学校のアカウント(0089000から始まるもの)で続けてください。',
-  google_unreachable:'Googleに接続できませんでした。時間をおいて試してください。',
+  google_unreachable:'Googleに接続できませんでした。(サーバーの設定が必要なことがあります。作成者に伝えてください)',
   sub_mismatch:'この学校のIDは、別のGoogleアカウントに紐づいています。先生に相談してください。',
   use_google:'このバージョンでは、Googleのログインだけ使えます。ページを開き直してください。',
   bad_token:'ログインの有効期限が切れました。もう一度ログインしてください。',
@@ -630,7 +630,8 @@ async function googleLogin(cred,name,consentOk){
   const r=await api('google',{cred,name:name||''});
   if(!r||!r.ok){
     if(r&&r.err==='need_nickname')return {ok:false,needName:true};
-    return {ok:false,err:r&&r.err,msg:AUTHERR[r&&r.err]||('ログインできませんでした。'+(r&&r.err?`(${r.err})`:''))};
+    const why=r&&r.detail?`(原因: ${String(r.detail).slice(0,160)})`:'';
+    return {ok:false,err:r&&r.err,msg:(AUTHERR[r&&r.err]||('ログインできませんでした。'+(r&&r.err?`(${r.err})`:'')))+why};
   }
   acct={id:r.acct,name:r.name,login:r.login,tok:r.tok,exp:r.exp};saveAcct();
   if(learner.consent!==true){learner.consent=true;saveLearner()}

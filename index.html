@@ -414,9 +414,9 @@ function bindThr(){
   };
   for(const k in ids)$(ids[k]).addEventListener('input',e=>{
     const v=parseFloat(e.target.value);if(!(v>=0&&v<=300))return;
-    cfg.thr[cfg.dir]=Object.assign({},cfg.thr[cfg.dir]||{},{[k]:v});saveCfg();upd();
+    cfg.thr[cfg.dir]=Object.assign({},cfg.thr[cfg.dir]||{},{[k]:v});touchMeta();upd();
   });
-  $('#thrreset').onclick=()=>{delete cfg.thr[cfg.dir];saveCfg();openSettings('s-thr')};
+  $('#thrreset').onclick=()=>{delete cfg.thr[cfg.dir];touchMeta();openSettings('s-thr')};
   upd();
 }
 function gradeOf(ok,sec,v){
@@ -427,6 +427,7 @@ function gradeOf(ok,sec,v){
 const GLABEL={S:'定着',A:'正解',H:'難しい',X:'不正解'};
 
 /* ---------- 復習アルゴリズム ---------- */
+const NEED_CONSEC=3;   // 学習ループを終えるのに必要な、連続の正解の回数
 function applySrs(e,g){
   const t=today(), key=e.key;
   e.requeue=0;
@@ -434,7 +435,7 @@ function applySrs(e,g){
   const finish=()=>{e.done=true;S.doneCount++};
   const graduate=iv=>{
     const s=srs.words[key]||{r:0,l:0};
-    s.r=1;s.iv=iv;s.last=t;s.due=t+iv;if(s.first===undefined)s.first=t;s.done=false;
+    s.r=1;s.iv=iv;s.last=t;s.due=t+iv;if(s.first===undefined)s.first=t;s.done=false;delete s.lr;s.lc=0;
     srs.words[key]=s;saveSrs();finish();
     return `次の復習: ${dayLabel(iv)}`;
   };
@@ -442,7 +443,7 @@ function applySrs(e,g){
     const s=srs.words[key];
     const elapsed=Math.max(1,t-(s.last===undefined?t:s.last));
     if(g==='X'){
-      s.r=0;s.l=(s.l||0)+1;s.due=t;saveSrs();
+      s.r=0;s.l=(s.l||0)+1;s.due=t;s.lc=0;saveSrs();
       e.loop=true;e.cons=0;
       return '最初の学習からやり直しです。'+requeue(rnd(5,15));
     }
@@ -456,15 +457,25 @@ function applySrs(e,g){
     s.r++;s.iv=iv;s.last=t;s.due=t+iv;saveSrs();finish();
     return `次の復習: ${dayLabel(iv)}`;
   }
-  if(e.kind==='new'&&!e.loop){
+  const remember=()=>{   // 途中でやめても続きから再開できるよう、学習中の状態を保存する
+    const s=srs.words[key]||(srs.words[key]={r:0,l:0});
+    if(s.first===undefined)s.lr=1;
+    s.lc=e.cons;saveSrs();
+  };
+  if(e.kind==='new'&&!e.loop){   // 初見は、最初の仕様のまま
     if(g==='S')return graduate(rnd(5,10));
     if(g==='A')return graduate(1);
-    e.loop=true;e.cons=0;
+    e.loop=true;e.cons=0;remember();
     return g==='H'?'まだ定着していません。'+requeue(rnd(28,32)):'まだ覚えていません。'+requeue(rnd(5,15));
   }
-  // 学習ループ中(新規の2回目以降 / やり直し)
-  if(g==='S'||g==='A'){e.cons++;if(e.cons>=2)return graduate(1);return (g==='S'?'定着。':'正解。')+'あと1回連続で正解すれば完了。'+requeue(rnd(8,12))}
-  e.cons=0;
+  // 学習ループ(難しい・不正解だった単語、やり直しの単語): NEED_CONSEC回連続で正解するまで、同じセクション内で繰り返す
+  if(g==='S'||g==='A'){
+    e.cons++;
+    if(e.cons>=NEED_CONSEC)return graduate(1);
+    remember();
+    return `${g==='S'?'定着':'正解'}。あと${NEED_CONSEC-e.cons}回連続で正解すれば完了。`+requeue(rnd(8,12));
+  }
+  e.cons=0;remember();
   return g==='H'?'まだ定着していません。'+requeue(rnd(28,32)):'まだ覚えていません。'+requeue(rnd(5,15));
 }
 
@@ -478,21 +489,24 @@ function planToday(){
     if(s.first===t&&k.startsWith(book.id+'|'))newToday++;   // 新規の上限は単語帳ごと(日英/英日も別保存)
     if(!s.done&&s.due!==null&&s.due!==undefined&&s.due<=t&&INDEX.has(k)&&k.startsWith(book.id+'|'))dueAll.push({k,s});   // 復習は選択中の単語帳だけ
   }
+  const learning=[];   // 学習の途中でやめた単語(続きから再開する)
+  for(const k in srs.words){const s=srs.words[k];if(s.lr===1&&s.first===undefined&&!s.done&&INDEX.has(k)&&k.startsWith(book.id+'|'))learning.push({k,s})}
   dueAll.sort((a,b)=>((a.s.r===0?0:1)-(b.s.r===0?0:1))||(a.s.due-b.s.due));
   const perBook={};   // 復習の上限も単語帳ごと(新規語数の5倍まで)
   const dueUse=dueAll.filter(x=>{const id=x.k.split('|')[0];perBook[id]=(perBook[id]||0)+1;return perBook[id]<=cfg.daily*5});
-  const newLeft=Math.max(0,cfg.daily-newToday);
+  const newLeft=Math.max(0,cfg.daily-newToday-learning.length);
   const fresh=book.words.filter(w=>!srs.words[book.id+'|'+w[1]]);
-  return {t,dueAll,dueUse,newToday,newLeft,fresh,newCount:Math.min(newLeft,fresh.length),book};
+  return {t,dueAll,dueUse,learning,newToday,newLeft,fresh,newCount:Math.min(newLeft,fresh.length),book};
 }
 function startToday(){
   const p=planToday();
-  const revs=shuffle(p.dueUse).map(({k,s})=>{const i=INDEX.get(k);return mkEntry(i.book,i.item,'rev',s.r===0)});
+  const revs=shuffle(p.dueUse).map(({k,s})=>{const i=INDEX.get(k),en=mkEntry(i.book,i.item,'rev',s.r===0);en.cons=s.lc||0;return en});
+  const resumed=p.learning.map(({k,s})=>{const i=INDEX.get(k),en=mkEntry(i.book,i.item,'new',true);en.cons=s.lc||0;return en});
   let fr=cfg.newOrder==='random'?shuffle(p.fresh):p.fresh;
   const news=fr.slice(0,p.newCount).map(w=>mkEntry(p.book,w,'new',false));
-  const queue=revs.concat(news);
+  const queue=revs.concat(resumed).concat(news);
   if(!queue.length){home();return}
-  S={mode:'srs',queue,i:0,phase:'answer',answers:[],total:queue.length,doneCount:0,mastered:[],nRev:revs.length,nNew:news.length,sid:rid(6),book:p.book};
+  S={mode:'srs',queue,i:0,phase:'answer',answers:[],total:queue.length,doneCount:0,mastered:[],nRev:revs.length,nNew:news.length+resumed.length,sid:rid(6),book:p.book};
   question();
 }
 
@@ -518,8 +532,9 @@ const GEAR_SVG='<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stro
 function home(){
   if(S&&S.ctl){try{S.ctl.abort()}catch(e){}}
   S=null;
+  if(ACCT_ON&&(!acct||acct.expired)){renderWall();return}   // ログインしていないと、使えない
   const per={};
-  for(const k in srs.words){const id=k.split('|')[0];const o=per[id]||(per[id]={l:0,m:0});o.l++;if(srs.words[k].done)o.m++}
+  for(const k in srs.words){const id=k.split('|')[0];const o=per[id]||(per[id]={l:0,m:0});if(!srs.words[k].lr)o.l++;if(srs.words[k].done)o.m++}
   const books=BOOKS.map(k=>{
     const o=per[k.id]||{l:0,m:0}, pct=Math.round(o.l/k.words.length*100);
     return `<button type="button" class="book" role="radio" aria-checked="${k.id===cfg.book}" data-book="${k.id}">
@@ -559,6 +574,7 @@ function home(){
   if(learner.consent===null)bindConsent();
   panel();
   flushUpload();
+  syncAll().then(r=>{if(r&&r.changed&&!S)home()});
 }
 
 
@@ -574,17 +590,11 @@ async function api(a,payload){
   catch(e){return {ok:false,err:'network'}}
   try{return await res.json()}catch(e){return {ok:false,err:'bad_response'}}
 }
-async function pwKey(name,pw){
-  const subtle=(typeof crypto!=='undefined'&&crypto.subtle);
-  if(!subtle)throw new Error('nocrypto');
-  const enc=new TextEncoder();
-  const key=await subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveBits']);
-  const bits=await subtle.deriveBits({name:'PBKDF2',salt:enc.encode('eitango-kakitori|'+name.toLowerCase()),iterations:100000,hash:'SHA-256'},key,256);
-  return Array.from(new Uint8Array(bits)).map(b=>b.toString(16).padStart(2,'0')).join('');
-}
 const AUTHERR={
   name_taken:'そのニックネームはすでに使われています。',
-  bad_login:'ニックネームまたはパスワードが違います。',
+  login_taken:'そのアカウントはすでに登録されています。「ログイン」から入ってください。',
+  bad_login_id:'学校のアカウント(0089000から始まるもの)で続けてください。',
+  bad_login:'アカウントまたはパスワードが違います。',
   too_many:'失敗が続いたため、しばらく(10分ほど)ログインできません。',
   bad_name:'ニックネームは2〜16文字で、文字・数字・_ - が使えます。',
   bad_pw:'パスワードの形式が正しくありません。',
@@ -592,85 +602,225 @@ const AUTHERR={
   server:'サーバーでエラーが出ました。時間をおいて試してください。',
   disabled:'このページではログインを使えません。',
   unknown_action:'サーバーのスクリプトが古いようです(作成者に更新を依頼してください)。',
+  bad_google:'Googleの確認ができませんでした。もう一度ログインしてください。',
+  wrong_domain:'学校のアカウント(@gl.pen-kanagawa.ed.jp)でログインしてください。',
+  not_school_id:'学校のアカウント(0089000から始まるもの)で続けてください。',
+  google_unreachable:'Googleに接続できませんでした。時間をおいて試してください。',
+  sub_mismatch:'この学校のIDは、別のGoogleアカウントに紐づいています。先生に相談してください。',
+  use_google:'このバージョンでは、Googleのログインだけ使えます。ページを開き直してください。',
   bad_token:'ログインの有効期限が切れました。もう一度ログインしてください。',
   bad_response:'サーバーの返答を読み取れませんでした。Apps Script を最新のコード(v2)に更新して、「新バージョン」でデプロイしたか確認してください。',
 };
-async function doAuth(kind,name,pw,wantConsent){
-  name=String(name||'').trim();
-  if(!/^[0-9A-Za-zぁ-んァ-ヶー一-龠_\-]{2,16}$/.test(name))return {ok:false,msg:AUTHERR.bad_name};
-  if(String(pw||'').length<8)return {ok:false,msg:'パスワードは8文字以上にしてください。'};
-  if(learner.consent!==true&&!wantConsent)return {ok:false,msg:'ランキングに参加するには、学習データの記録への同意が必要です。'};
-  let key;
-  try{key=await pwKey(name,pw)}catch(e){return {ok:false,msg:'このブラウザではログインを使えません(https:// のページで開いてください)。'}}
-  const r=await api(kind,{name,pw:key});
-  if(!r||!r.ok)return {ok:false,msg:AUTHERR[r&&r.err]||('ログインできませんでした。'+(r&&r.err?`(${r.err})`:''))};
-  acct={id:r.acct,name:r.name,tok:r.tok,exp:r.exp};saveAcct();
+const GOOGLE_CLIENT_ID='314072346983-tm32m4ah3lm7omk20t7bbvqvom6k3c6s.apps.googleusercontent.com';
+const SCHOOL_DOMAIN='gl.pen-kanagawa.ed.jp';
+let gsiReady=null,pendingCred=null;
+function loadGsi(){
+  if(gsiReady)return gsiReady;
+  gsiReady=new Promise((res,rej)=>{
+    if(window.google&&window.google.accounts)return res();
+    const s=document.createElement('script');
+    s.src='https://accounts.google.com/gsi/client';s.async=true;
+    s.onload=()=>res();s.onerror=()=>{gsiReady=null;rej(new Error('gsi'))};
+    (document.head||document.body).appendChild(s);
+  });
+  return gsiReady;
+}
+async function googleLogin(cred,name,consentOk){
+  if(learner.consent!==true&&!consentOk)return {ok:false,msg:'ログインして使うには、学習データの記録への同意が必要です。'};
+  const r=await api('google',{cred,name:name||''});
+  if(!r||!r.ok){
+    if(r&&r.err==='need_nickname')return {ok:false,needName:true};
+    return {ok:false,err:r&&r.err,msg:AUTHERR[r&&r.err]||('ログインできませんでした。'+(r&&r.err?`(${r.err})`:''))};
+  }
+  acct={id:r.acct,name:r.name,login:r.login,tok:r.tok,exp:r.exp};saveAcct();
   if(learner.consent!==true){learner.consent=true;saveLearner()}
+  await syncAll({force:true});   // 別の端末の続きを読み込む
   flushUpload();
-  return {ok:true};
+  return {ok:true,isNew:!!r.isNew};
 }
 async function doLogout(){
-  if(acct&&acct.tok&&!acct.expired)await api('logout',{tok:acct.tok,acct:acct.id});
+  if(acct&&acct.tok&&!acct.expired){await syncAll({force:true});await api('logout',{tok:acct.tok,acct:acct.id})}
   acct=null;saveAcct();
+  try{if(window.google&&window.google.accounts&&window.google.accounts.id)window.google.accounts.id.disableAutoSelect()}catch(e){}
 }
 async function doDeleteAccount(){
   if(acct&&acct.tok){const r=await api('delete',{tok:acct.tok,acct:acct.id});if(!r.ok&&r.err!=='bad_token')return r}
   acct=null;saveAcct();return {ok:true};
 }
 function acctBtnHTML(){
-  if(!ACCT_ON)return '';
-  const t=!acct?'ログイン':acct.expired?'再ログイン':esc(acct.name);
-  return `<button type="button" class="acct" id="acctbtn" aria-haspopup="dialog">${t}</button>`;
+  if(!ACCT_ON||!acct||acct.expired)return '';
+  return `<button type="button" class="acct" id="acctbtn" aria-haspopup="dialog">${esc(acct.name)}</button>`;
+}
+
+/* ---------- ログイン画面(学校のGoogleアカウントでログインしないと、アプリは使えない) ---------- */
+const wallMsg=t=>{const m=document.getElementById('a-msg');if(m)m.textContent=t};
+async function onGoogleCred(resp){
+  const cb=document.getElementById('a-consent');
+  if(learner.consent!==true&&!(cb&&cb.checked)){wallMsg('先に、学習データの記録への同意にチェックを入れてから、もう一度ボタンを押してください。');return}
+  wallMsg('確認中…');
+  const r=await googleLogin(resp&&resp.credential,'',!!(cb&&cb.checked));
+  if(r.needName){pendingCred=resp.credential;renderNickname();return}
+  if(!r.ok){wallMsg(r.msg);return}
+  home();
+}
+async function setupGoogleButton(){
+  const el=document.getElementById('g-btn');if(!el)return;
+  try{await loadGsi()}catch(e){el.textContent='Googleのログインを読み込めませんでした。通信を確認して、ページを開き直してください。';return}
+  const id=window.google.accounts.id;
+  id.initialize({client_id:GOOGLE_CLIENT_ID,callback:onGoogleCred,auto_select:false,cancel_on_tap_outside:true});
+  id.renderButton(el,{theme:'outline',size:'large',type:'standard',text:'continue_with',shape:'pill',locale:'ja',width:300});
+}
+function renderWall(){
+  const need=learner.consent!==true;
+  $('#app').innerHTML=`<div class="head"><div><h1 class="title">英単語 書き取り</h1>
+    <p class="lead">${acct&&acct.expired?'ログインの有効期限が切れました。もう一度ログインしてください。':'ログインして使います。'}</p></div></div>
+    <section class="paper">
+      <p style="margin:0"><b>学校のGoogleアカウントで続けてください。</b></p>
+      <p class="note">@${SCHOOL_DOMAIN} のアカウントで、メールアドレスが<b>0089000から始まるもの</b>だけ使えます。パスワードは使いません。</p>
+      ${need?'<label class="check" style="margin-top:8px"><input type="checkbox" id="a-consent"> 学習データの記録に同意する(ランキング・別の端末への引き継ぎに必要)</label>':''}
+      <div id="g-btn" style="margin-top:12px;min-height:44px"></div>
+      <p class="note" id="a-msg" role="status" style="color:var(--red)"></p>
+      <p class="note">サーバーには、メールアドレスの@より前の部分(学校のID)だけを保存します。ランキングに表示されるのは、あとで決めるニックネームだけです。</p>
+    </section>`;
+  setupGoogleButton();
+}
+function renderNickname(){
+  $('#app').innerHTML=`<div class="head"><div><h1 class="title">英単語 書き取り</h1><p class="lead">はじめての方は、ニックネームを決めてください。</p></div></div>
+    <section class="paper">
+      <label class="thrf">ニックネーム(ランキングに表示されます。本名は使わないでください。2〜16文字)<input type="text" id="a-name" maxlength="16" autocomplete="nickname" spellcheck="false"></label>
+      <p class="note" id="a-msg" role="status" style="color:var(--red)"></p>
+      <button type="button" class="btn primary start" id="a-go">決定して始める</button>
+      <button type="button" class="btn ghost" id="a-back" style="margin-top:6px">やめる</button>
+    </section>`;
+  const go=async()=>{
+    const name=$('#a-name').value.trim();
+    if(!/^[0-9A-Za-zぁ-んァ-ヶー一-龠_\-]{2,16}$/.test(name)){wallMsg(AUTHERR.bad_name);return}
+    $('#a-go').disabled=true;wallMsg('通信中…');
+    const r=await googleLogin(pendingCred,name,true);
+    $('#a-go').disabled=false;
+    if(!r.ok){
+      if(r.err==='bad_google'||r.err==='google_unreachable'){pendingCred=null;renderWall();wallMsg(r.msg);return}
+      wallMsg(r.msg||'登録できませんでした。');return;
+    }
+    pendingCred=null;home();
+  };
+  $('#a-go').onclick=go;
+  $('#a-back').onclick=()=>{pendingCred=null;renderWall()};
+  $('#a-name').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();go()}});
+  const f=document.getElementById('a-name');if(f&&f.focus)f.focus();
 }
 function openAccount(){
   const ov=document.getElementById('ov');if(!ov)return;
-  let mode='login';
+  if(!acct||acct.expired){home();return}
   const msg=t=>{const m=document.getElementById('a-msg');if(m)m.textContent=t};
-  const render=()=>{
-    if(acct&&!acct.expired){
-      ov.innerHTML=`<div class="sheet"><div class="sheethead"><h2>アカウント</h2><button type="button" class="btn" id="ovclose">閉じる</button></div>
-        <p>ログイン中: <b>${esc(acct.name)}</b></p>
-        <p class="note">ニックネームは、ランキングに表示されます。</p>
-        <div class="stack"><button type="button" class="btn primary" id="ac-rank">ランキングを見る</button><button type="button" class="btn" id="ac-out">ログアウト</button><button type="button" class="btn" id="ac-del">アカウントを削除</button></div>
-        <p class="note" id="a-msg" role="status"></p></div>`;
-      $('#ac-rank').onclick=()=>{cfg.tab='rank';saveCfg();closeSettings();home()};
-      $('#ac-out').onclick=async()=>{await doLogout();closeSettings();home()};
-      let armed=false;
-      $('#ac-del').onclick=async()=>{
-        if(!armed){armed=true;$('#ac-del').textContent='もう一度押すと、アカウントを削除します';setTimeout(()=>{armed=false;const b=document.getElementById('ac-del');if(b)b.textContent='アカウントを削除'},4000);return}
-        const r=await doDeleteAccount();
-        if(!r.ok){msg(AUTHERR[r.err]||'削除できませんでした。');return}
-        closeSettings();home();
-      };
-    }else{
-      const need=learner.consent!==true;
-      ov.innerHTML=`<div class="sheet"><div class="sheethead"><h2>ログイン</h2><button type="button" class="btn" id="ovclose">閉じる</button></div>
-        ${acct&&acct.expired?'<p class="note" style="color:var(--red)">ログインの有効期限が切れました。もう一度ログインしてください。</p>':''}
-        <div class="seg" id="seg-auth"><button type="button" data-m="login" aria-pressed="${mode==='login'}">ログイン</button><button type="button" data-m="register" aria-pressed="${mode==='register'}">新規登録</button></div>
-        <label class="thrf" style="margin-top:12px">ニックネーム(ランキングに表示されます。本名は使わないでください)<input type="text" id="a-name" maxlength="16" autocomplete="username" spellcheck="false" value="${esc(acct?acct.name:'')}"></label>
-        <label class="thrf" style="margin-top:8px">パスワード(8文字以上)<input type="password" id="a-pw" autocomplete="${mode==='login'?'current-password':'new-password'}"></label>
-        ${need?'<label class="check" style="margin-top:8px"><input type="checkbox" id="a-consent"> 学習データの記録に同意する(ランキングに必要)</label>':''}
-        <p class="note" id="a-msg" role="status"></p>
-        <button type="button" class="btn primary start" id="a-go" style="margin-top:8px">${mode==='login'?'ログイン':'登録してログイン'}</button>
-        <p class="note" style="margin-top:10px">パスワードは、この端末で変換してから送信し、サーバーには元のパスワードを保存しません。ただし、他のサービスと同じパスワードは使わないでください。</p></div>`;
-      $('#seg-auth').addEventListener('click',e=>{const x=e.target.closest('button');if(!x)return;mode=x.dataset.m;render()});
-      const go=async()=>{
-        const btn=$('#a-go');btn.disabled=true;msg('通信中…');
-        const cb=document.getElementById('a-consent');
-        const r=await doAuth(mode,$('#a-name').value,$('#a-pw').value,!!(cb&&cb.checked));
-        btn.disabled=false;
-        if(!r.ok){msg(r.msg);return}
-        closeSettings();home();
-      };
-      $('#a-go').onclick=go;
-      $('#a-pw').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();go()}});
-    }
-    $('#ovclose').onclick=closeSettings;
-    ov.onclick=e=>{if(e.target===ov)closeSettings()};
+  ov.innerHTML=`<div class="sheet"><div class="sheethead"><h2>アカウント</h2><button type="button" class="btn" id="ovclose">閉じる</button></div>
+    <p>ニックネーム: <b>${esc(acct.name)}</b></p>
+    <p class="note">学校のID: ${esc(acct.login||'')}(ランキングには表示されません)</p>
+    <div class="stack"><button type="button" class="btn primary" id="ac-sync">今すぐ同期する(別の端末と引き継ぎ)</button><button type="button" class="btn" id="ac-rank">ランキングを見る</button><button type="button" class="btn" id="ac-out">ログアウト</button><button type="button" class="btn" id="ac-del">アカウントを削除</button></div>
+    <p class="note" id="a-msg" role="status">学習の進み具合は、ログインした端末どうしで自動的に引き継がれます。</p></div>`;
+  $('#ovclose').onclick=closeSettings;
+  ov.onclick=e=>{if(e.target===ov)closeSettings()};
+  $('#ac-sync').onclick=async()=>{
+    $('#ac-sync').disabled=true;msg('同期中…');
+    const r=await syncAll({force:true});
+    $('#ac-sync').disabled=false;
+    msg(r.ok?(r.changed?'同期しました(別の端末の記録を取り込みました)。':'同期しました。'):(AUTHERR[r.err]||'同期できませんでした。'));
+    if(r.ok&&r.changed&&!S)panel();
   };
-  render();
+  $('#ac-rank').onclick=()=>{cfg.tab='rank';saveCfg();closeSettings();home()};
+  $('#ac-out').onclick=async()=>{await doLogout();closeSettings();home()};
+  let armed=false;
+  $('#ac-del').onclick=async()=>{
+    if(!armed){armed=true;$('#ac-del').textContent='もう一度押すと、アカウントを削除します';setTimeout(()=>{armed=false;const b=document.getElementById('ac-del');if(b)b.textContent='アカウントを削除'},4000);return}
+    const r=await doDeleteAccount();
+    if(!r.ok){msg(AUTHERR[r.err]||'削除できませんでした。');return}
+    closeSettings();home();
+  };
   ov.hidden=false;document.body.style.overflow='hidden';
-  const f=document.getElementById('a-name')||document.getElementById('ovclose');if(f&&f.focus)f.focus();
+  const f=document.getElementById('ovclose');if(f&&f.focus)f.focus();
+}
+
+/* ---------- 学習の記録の同期(別の端末への引き継ぎ) ---------- */
+const DIRTYKEY='eitango-kakitori:dirty1';
+let dirty=new Set(lsGet(DIRTYKEY,[]));
+let syncing=false,lastSync=0;
+function markDirty(d,b){dirty.add(d+'|'+b);lsSet(DIRTYKEY,Array.from(dirty))}
+function touchMeta(){cfg.metaU=Date.now();cfg.metaDirty=true;saveCfg()}
+const packState=s=>[s.r||0,s.iv==null?null:s.iv,s.last==null?null:s.last,s.due==null?null:s.due,s.first==null?null:s.first,s.l||0,s.done?1:0,s.lr?1:0,s.lc||0,s.u||0];
+function unpackState(a){
+  const s={r:a[0]||0,l:a[5]||0};
+  if(a[1]!=null)s.iv=a[1];if(a[2]!=null)s.last=a[2];if(a[3]!=null)s.due=a[3];if(a[4]!=null)s.first=a[4];
+  if(a[6]){s.done=true;s.due=null}
+  if(a[7])s.lr=1;if(a[8])s.lc=a[8];
+  s.u=a[9]||0;return s;
+}
+function getStore(d){return d===cfg.dir?srs:lsGet(SRSKEYS[d],{words:{}})}
+function setStore(d,st){if(!st.words)st.words={};if(d===cfg.dir)srs=st;lsSet(SRSKEYS[d],st)}
+function localMap(d,b){
+  const st=getStore(d),m={};
+  for(const key in st.words)if(key.startsWith(b+'|'))m[key.slice(b.length+1)]=packState(st.words[key]);
+  return m;
+}
+const sig=m=>{let n=0,u=0,r=0,l=0;for(const k in m){const t=m[k];n++;u+=t[9]||0;r+=t[0]||0;l+=t[2]||0}return n+':'+u+':'+r+':'+l};
+function mergeRemote(d,b,remote){
+  const st=getStore(d);let changed=false;
+  for(const w in remote){
+    const t=remote[w];if(!Array.isArray(t))continue;
+    const key=b+'|'+w;if(!INDEX.has(key))continue;
+    const loc=st.words[key],ru=t[9]||0,lu=loc?(loc.u||0):-1;
+    if(!loc||ru>lu||(ru===lu&&(t[0]||0)>(loc.r||0))){
+      if(!loc||JSON.stringify(packState(loc))!==JSON.stringify(t)){st.words[key]=unpackState(t);changed=true}
+    }
+  }
+  if(changed)setStore(d,st);
+  return changed;
+}
+const parseMapSafe=j=>{try{const m=JSON.parse(j);return(m&&typeof m==='object'&&!Array.isArray(m))?m:{}}catch(e){return {}}};
+async function syncAll(opt){
+  opt=opt||{};
+  if(!ACCT_ON||!acct||acct.expired||!acct.tok||syncing)return {ok:false,err:'busy'};
+  if(!opt.force&&Date.now()-lastSync<60000)return {ok:true,changed:false,skipped:true};
+  syncing=true;lastSync=Date.now();let changed=false;
+  const bad=r=>{if(r&&r.err==='bad_token'){acct.expired=true;saveAcct()}return {ok:false,err:r&&r.err||'network'}};
+  try{
+    const g=await api('syncGet',{tok:acct.tok,acct:acct.id});
+    if(!g||!g.ok)return bad(g);
+    const remote={};
+    for(const p of g.pairs)remote[p.d+'|'+p.b]=parseMapSafe(p.json);
+    for(const k in remote){const i=k.indexOf('|'),d=k.slice(0,i),b=k.slice(i+1);if(d==='meta')continue;if(mergeRemote(d,b,remote[k]))changed=true}
+    // 送る必要があるもの: 変更のあった組み合わせと、サーバーと内容が違う組み合わせ
+    const need=new Set(dirty);
+    for(const d of ['je','ej']){
+      const st=getStore(d),books={};
+      for(const key in st.words)books[key.split('|')[0]]=1;
+      for(const b in books){if(sig(localMap(d,b))!==sig(remote[d+'|'+b]||{}))need.add(d+'|'+b)}
+    }
+    for(const k of need){
+      const i=k.indexOf('|'),d=k.slice(0,i),b=k.slice(i+1);
+      const r=await api('syncPut',{tok:acct.tok,acct:acct.id,d,b,json:JSON.stringify(localMap(d,b))});
+      if(!r||!r.ok){if(r&&r.err==='bad_token')return bad(r);continue}
+      if(mergeRemote(d,b,parseMapSafe(r.json)))changed=true;
+      dirty.delete(k);
+    }
+    lsSet(DIRTYKEY,Array.from(dirty));
+    // 設定(1日の語数・判定の秒数など)と、確認テストの履歴
+    const rm=remote['meta|']||{};
+    if((rm.metaU||0)>(cfg.metaU||0)){
+      if(rm.daily>=1)cfg.daily=rm.daily;if(rm.newOrder)cfg.newOrder=rm.newOrder;if(rm.thr&&typeof rm.thr==='object')cfg.thr=rm.thr;
+      cfg.metaU=rm.metaU;cfg.metaDirty=false;saveCfg();changed=true;
+    }
+    if(Array.isArray(rm.hist)){
+      const have=new Set(testHist.map(x=>x.t));let add=false;
+      for(const x of rm.hist)if(x&&!have.has(x.t)){testHist.push(x);add=true}
+      if(add){testHist.sort((a,b)=>a.t-b.t);saveTests()}
+    }
+    if(cfg.metaDirty||!remote['meta|']||(Array.isArray(rm.hist)?rm.hist.length:0)!==testHist.length){
+      const r=await api('syncPut',{tok:acct.tok,acct:acct.id,d:'meta',b:'',json:JSON.stringify({metaU:cfg.metaU||0,daily:cfg.daily,newOrder:cfg.newOrder,thr:cfg.thr,hist:testHist.slice(-100)})});
+      if(r&&r.ok){cfg.metaDirty=false;saveCfg()}
+    }
+    return {ok:true,changed};
+  }catch(e){return {ok:false,err:'network'}}
+  finally{syncing=false}
 }
 
 let rankData=null,rankSel='cur';
@@ -687,12 +837,7 @@ function rankRulesHTML(){
     </ul></details>`;
 }
 async function rankPanel(){
-  if(!acct||acct.expired){
-    $('#panel').innerHTML=`<p class="note" style="margin-top:0">ランキングに参加するには、ログインが必要です。学習の記録(回答・時間)がサーバーに送られ、スコアが計算されます。</p>
-      <button type="button" class="btn primary start" id="rk-login">ログイン / 新規登録</button>${rankRulesHTML()}`;
-    $('#rk-login').onclick=()=>openAccount();
-    return;
-  }
+  if(!acct||acct.expired){home();return}
   const seg=[['cur','今月'],['prev','先月'],['total','通算']].map(([v,l])=>`<button type="button" data-k="${v}" aria-pressed="${rankSel===v}">${l}</button>`).join('');
   $('#panel').innerHTML=`<div class="seg" id="rk-seg">${seg}</div><div id="rk-body" style="margin-top:12px"><p class="note">読み込み中…</p></div>
     <div class="row2"><button type="button" class="btn" id="rk-refresh">更新</button></div>${rankRulesHTML()}`;
@@ -779,6 +924,7 @@ function closeSettings(){
   const ov=document.getElementById('ov');if(!ov)return;
   ov.hidden=true;ov.innerHTML='';document.body.style.overflow='';
   if(!S)panel();
+  syncAll({force:true});
   const g=document.getElementById('gear');if(g&&g.focus)g.focus();
 }
 document.addEventListener('keydown',e=>{
@@ -790,11 +936,11 @@ function bindDailySet(){
   note();
   $('#daily').addEventListener('input',e=>{
     const v=parseInt(e.target.value,10);if(!(v>=1))return;
-    cfg.daily=Math.min(200,v);saveCfg();note();
+    cfg.daily=Math.min(200,v);touchMeta();note();
   });
   $('#seg-neworder').addEventListener('click',e=>{
     const x=e.target.closest('button');if(!x)return;
-    cfg.newOrder=x.dataset.neworder;saveCfg();
+    cfg.newOrder=x.dataset.neworder;touchMeta();
     $('#seg-neworder').querySelectorAll('button').forEach(y=>y.setAttribute('aria-pressed',y===x));
   });
 }
@@ -842,7 +988,7 @@ function todayPanel(){
       <ul>
         <li>回答時間(問題が出てから Enter まで)で判定します。<span id="thrtext">${thrRulesText()}</span> <button type="button" class="link" data-set="s-thr">秒数を変える</button></li>${cfg.dir==='ej'?'<li>答えが模範解答のどれとも一致しないときは、AIが「意味が合っているか」を判定します。誤判定は「正解として扱う」で直せます。AI判定を待つ時間は回答時間に含まれません。</li>':''}
         <li>初めての単語: 定着→5〜10日後、正解→1日後。難しい→30問ほど後、不正解→5〜15問ほど後にもう一度出ます。</li>
-        <li>その後は、定着・正解を問わず2回連続で正解して初めて完了します(1回目が定着でも、もう1回の正解が必要)。完了した日の翌日に復習します。難しい/不正解なら繰り返します。</li>
+        <li>難しい・不正解だった単語(やり直しの単語も)は、定着・正解を問わず<b>3回連続</b>で正解するまで、同じセクション内で繰り返します。正解のあとは10問ほど後にもう一度出ます。3回連続で正解したら、翌日に復習します。途中でやめても、続きから再開されます。</li>
         <li>復習1回目: 定着→5〜7日後、正解→3〜5日後、難しい→1日後。不正解は最初の学習に戻ります。</li>
         <li>復習2回目以降: 前回の間隔の 難しい=1倍、正解=2倍、定着=3倍 後に出ます。不正解は最初に戻ります。</li>
         <li>1か月(30日)以上あいた後に正解(または定着)で答えられたら、完全定着。以降は出題されません。</li>
@@ -853,15 +999,16 @@ function todayPanel(){
 }
 function plan(){
   const p=planToday();
-  let learned=0,mastered=0;for(const k in srs.words){if(!k.startsWith(p.book.id+'|'))continue;learned++;if(srs.words[k].done)mastered++}
-  const nothing=!p.dueUse.length&&!p.newCount;
+  let learned=0,mastered=0;for(const k in srs.words){if(!k.startsWith(p.book.id+'|')||srs.words[k].lr)continue;learned++;if(srs.words[k].done)mastered++}
+  const newShow=p.newCount+p.learning.length;
+  const nothing=!p.dueUse.length&&!newShow;
   const why=nothing?(p.newLeft===0?'今日の学習は完了です。':'この単語帳の新規は、すべて学習済みです。'):'';
   $('#plan').innerHTML=`
     <div class="plan-grid">
       <div class="stat"><span class="k">復習</span><span class="v">${p.dueUse.length}<small>語</small></span>
         <span class="s">${p.dueAll.length>p.dueUse.length?`期限が来ている${p.dueAll.length}語のうち`:'期限が来ている語'}</span></div>
-      <div class="stat"><span class="k">新規</span><span class="v">${p.newCount}<small>語</small></span>
-        <span class="s">今日済み ${p.newToday} / ${cfg.daily}・${esc(p.book.name)}から</span></div>
+      <div class="stat"><span class="k">新規</span><span class="v">${newShow}<small>語</small></span>
+        <span class="s">今日済み ${p.newToday} / ${cfg.daily}・${esc(p.book.name)}から${p.learning.length?`(学習の続き ${p.learning.length}語を含む)`:''}</span></div>
     </div>
     ${why?`<p class="count">${why}</p>`:''}
     <button class="btn primary start" id="start" ${nothing?'disabled':''}>今日の学習をはじめる</button>
@@ -914,7 +1061,7 @@ function resultTest(){
   const a=S.answers,n=a.length,okN=a.filter(x=>x.ok).length,pct=Math.round(okN/n*100);
   const c={S:0,A:0,H:0,X:0};a.forEach(x=>c[x.g]++);
   const ms=mean(a.filter(x=>x.ok).map(x=>x.sec));
-  testHist.push({t:Date.now(),d:cfg.dir,scope:cfg.testScope,n,ok:okN});saveTests();
+  testHist.push({t:Date.now(),d:cfg.dir,scope:cfg.testScope,n,ok:okN});saveTests();cfg.metaDirty=true;saveCfg();
   const miss=a.filter(x=>!x.ok);
   const box=(k,l)=>`<div class="stat"><span class="k">${l}</span><span class="v">${c[k]}</span></div>`;
   $('#app').innerHTML=`
@@ -1287,6 +1434,7 @@ function finalize(e,r){
   if(S.mode==='srs'){
     g=gradeOf(r.ok,r.sec,v);
     msg=applySrs(e,g);
+    {const stt=srs.words[e.key];if(stt){stt.u=Date.now();saveSrs()}markDirty(cfg.dir,e.book.id)}
     if(e.requeue){const idx=Math.min(S.i+1+e.requeue,S.queue.length);S.queue.splice(idx,0,e);insIdx=idx}
     if(r.ok){const t=thresholds(v);meta=`${r.sec.toFixed(1)}秒(定着 ${t.S.toFixed(1)}秒 / 正解 ${t.A.toFixed(1)}秒 以内)`}
   }else if(S.mode==='test'){
@@ -1348,6 +1496,7 @@ function result(){
   S.phase='result';
   S.mode==='srs'?resultSrs():S.mode==='test'?resultTest():resultFree();
   flushUpload();
+  syncAll({force:true});
   window.scrollTo(0,0);
 }
 function resultSrs(){

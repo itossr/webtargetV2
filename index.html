@@ -583,13 +583,14 @@ const ACCT_ON=!!COLLECT_URL;
 const ACCTKEY='eitango-kakitori:acct1';
 let acct=lsGet(ACCTKEY,null);
 function saveAcct(){if(acct)lsSet(ACCTKEY,acct);else{try{localStorage.removeItem(ACCTKEY)}catch(e){}}}
-async function api(a,payload){
+async function api(a,payload,signal){
   if(!COLLECT_URL)return {ok:false,err:'disabled'};
   let res;
-  try{res=await fetch(COLLECT_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({a},payload))})}
-  catch(e){return {ok:false,err:'network'}}
+  try{res=await fetch(COLLECT_URL,{method:'POST',signal,headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({a},payload))})}
+  catch(e){return {ok:false,err:(e&&e.name==='AbortError')?'cancelled':'network'}}
   try{return await res.json()}catch(e){return {ok:false,err:'bad_response'}}
 }
+
 const AUTHERR={
   name_taken:'そのニックネームはすでに使われています。',
   login_taken:'そのアカウントはすでに登録されています。「ログイン」から入ってください。',
@@ -634,6 +635,7 @@ async function googleLogin(cred,name,consentOk){
     return {ok:false,err:r&&r.err,msg:(AUTHERR[r&&r.err]||('ログインできませんでした。'+(r&&r.err?`(${r.err})`:'')))+why};
   }
   acct={id:r.acct,name:r.name,login:r.login,tok:r.tok,exp:r.exp};saveAcct();
+  serverBlocked=false;serverRetryAt=0;refreshAiState();
   if(learner.consent!==true){learner.consent=true;saveLearner()}
   await syncAll({force:true});   // 別の端末の続きを読み込む
   flushUpload();
@@ -1157,8 +1159,10 @@ function logPanel(){
 /* ---------- AI判定 / 日本語の一致判定 ---------- */
 const AIKEY='eitango-kakitori:ai1', DEFAULT_MODEL='claude-haiku-5-5';
 let aiCfg=Object.assign({key:'',model:DEFAULT_MODEL},lsGet(AIKEY,{}));
-let sampleFn=null, aiState='checking', sampleBlocked=false, keyBlocked=false, keyRetryAt=0;
+let sampleFn=null, aiState='checking', sampleBlocked=false, keyBlocked=false, keyRetryAt=0, serverBlocked=false, serverRetryAt=0, aiRemain=null;
 function aiBackend(){
+  // ログインしていれば、まずサーバーのAI(1人あたり $0.30 まで)を使う。使えなければ、Claudeの機能、自分のAPIキーの順
+  if(typeof ACCT_ON!=='undefined'&&ACCT_ON&&acct&&acct.tok&&!acct.expired&&!serverBlocked&&Date.now()>=serverRetryAt)return 'server';
   if(sampleFn&&typeof sampleFn.json==='function'&&!sampleBlocked)return 'sample';
   if(aiCfg.key&&!keyBlocked&&Date.now()>=keyRetryAt)return 'key';
   return null;
@@ -1168,6 +1172,7 @@ function renderAiNote(){
   const el=document.getElementById('ainote'); if(!el)return;
   const be=aiBackend();
   el.textContent=aiState==='checking'?'AI判定: 確認中…'
+    :be==='server'?'AI判定: 使えます(このアプリのAI。1人あたり約$0.30まで、無料)。答えが模範解答と違うとき、意味が合っているかをAIが判定します。'
     :be==='sample'?'AI判定: 使えます(Claudeの機能)。答えが模範解答と違うとき、意味が合っているかをClaudeが判定します。初回は利用の許可を求められます。'
     :be==='key'?'AI判定: 使えます(あなたのAPIキー)。答えが模範解答と違うとき、意味が合っているかをAIが判定します。'
     :'AI判定: 使えません。模範解答との一致だけで判定します(違う場合は「正解として扱う」で直せます)。下の設定でAPIキーを入れると使えます。';
@@ -1179,6 +1184,8 @@ function renderAiNote(){
 })();
 function aiSettingsHTML(){
   return `<div class="aiset" id="aiset">
+    <p class="note" id="ai-server"></p>
+    <p class="note"><b>自分のAPIキー(予備)</b>: このアプリのAI判定の上限に達したあとも続けたい人だけ、設定してください。</p>
     <p class="note">claude.ai の中で開いている場合は、Claudeの機能が自動で使われるので、設定は不要です(そこではAPIキーでの接続はブロックされます)。ページをファイルとして保存して開いた場合などは、自分のAPIキーを入れるとAI判定が使えます。</p>
     <label for="apikey">APIキー</label>
     <input type="password" id="apikey" autocomplete="off" spellcheck="false" placeholder="sk-ant-...">
@@ -1189,7 +1196,20 @@ function aiSettingsHTML(){
     <p class="note">キーはこのブラウザの中にだけ保存され、ファイルやページには書き込まれません。他の人と共有するファイルにキーを入れたり、共有のパソコンで保存したりしないでください。AI判定の利用料は、そのキーの持ち主にかかります。</p>
   </div>`;
 }
+function refreshServerStatus(){
+  const el=document.getElementById('ai-server');if(!el)return;
+  if(typeof ACCT_ON==='undefined'||!ACCT_ON||!acct||acct.expired){el.textContent='';return}
+  el.textContent='このアプリのAI判定: 確認中…';
+  api('aiStatus',{tok:acct.tok,acct:acct.id}).then(r=>{
+    const e2=document.getElementById('ai-server');if(!e2)return;
+    if(!r||!r.ok){e2.textContent='このアプリのAI判定: 状況を読み込めませんでした。';return}
+    if(!r.enabled){e2.textContent='このアプリのAI判定: まだ設定されていません(先生がAPIキーを設定すると使えます)。';return}
+    aiRemain=r.remaining;
+    e2.textContent=`このアプリのAI判定: 1人あたり $${r.cap.toFixed(2)} まで、無料で使えます。使った額 $${r.used.toFixed(4)} / 残り $${r.remaining.toFixed(4)}`;
+  });
+}
 function bindAiSettings(){
+  refreshServerStatus();
   const msg=t=>{const m=document.getElementById('aimsg');if(m)m.textContent=t};
   $('#aisave').onclick=()=>{
     const k=$('#apikey').value.trim();
@@ -1245,10 +1265,14 @@ const AIERR={
   upstream_error:'AIのサーバーでエラーが出たため、模範解答との一致だけで判定しました。',
   invalid_json:'AIの返答を読み取れなかったため、模範解答との一致だけで判定しました。',
   network:'AIに接続できなかったため、模範解答との一致だけで判定しました(1分後にもう一度試します)。',
+  budget_exceeded:'このアプリのAI判定の上限(1人あたり約$0.30)に達しました。模範解答との一致だけで判定します(自分のAPIキーを設定すると、続けて使えます)。',
+  ai_not_configured:'サーバーのAI判定がまだ設定されていないため、模範解答との一致だけで判定しました。',
+  ai_unreachable:'AIのサーバーに接続できなかったため、模範解答との一致だけで判定しました。',
+  bad_request:'AIへの依頼が受け付けられなかったため、模範解答との一致だけで判定しました。',
 };
 const AI_OFF=['not_granted','sampling_disabled','not_declared','capability_disabled','capability_removed'];
 const KEY_OFF=['invalid_key','model_not_found'];
-const beLabel=be=>be==='sample'?'Claudeの機能':'APIキー';
+const beLabel=be=>be==='server'?'このアプリのAI':be==='sample'?'Claudeの機能':'APIキー';
 function aiErrNote(err,be){
   const code=err&&err.code;
   if(code==='cancelled')return 'AI判定をキャンセルしたため、不正解扱いにしました。';
@@ -1293,6 +1317,12 @@ async function keyCall(prompt,signal){
   }
 }
 async function aiJudge(en,ja,answer,signal,be){
+  if((be||aiBackend())==='server'){
+    const r=await api('judge',{tok:acct.tok,acct:acct.id,en,ja,answer:String(answer).slice(0,200)},signal);
+    if(!r||!r.ok)throw {code:(r&&r.err)||'network',detail:r&&r.detail};
+    if(typeof r.used==='number'&&typeof r.cap==='number')aiRemain=Math.max(0,r.cap-r.used);
+    return {correct:!!r.correct,reason:String(r.reason||'').slice(0,60)};
+  }
   const prompt=`英単語(または熟語)の日本語訳を答える問題の採点をしてください。
 
 英語: ${JSON.stringify(en)}
@@ -1382,7 +1412,7 @@ async function judgeEj(e,typed,giveup,sec){
   const [no,en,ja]=e.item;
   if(giveup){finalize(e,{ok:false,giveup:true,raw:'',sec});return}
   if(localMatchJa(typed,ja)){finalize(e,{ok:true,raw:typed,sec});return}
-  const be=aiBackend();
+  let be=aiBackend();
   if(!be){finalize(e,{ok:false,raw:typed,sec,note:'AI判定が使えないため、模範解答との一致だけで判定しました。'});return}
   S.phase='judging';
   const ctl=new AbortController(); S.ctl=ctl;
@@ -1392,16 +1422,29 @@ async function judgeEj(e,typed,giveup,sec){
   $('#kbd').textContent='';
   $('#aicancel').onclick=()=>ctl.abort();
   let verdict=null,failure=null;
-  try{verdict=await aiJudge(en,ja,typed,ctl.signal,be)}catch(err){failure=err||{code:'unknown'}}
+  const attempt=async()=>{try{verdict=await aiJudge(en,ja,typed,ctl.signal,be);failure=null}catch(err){verdict=null;failure=err||{code:'unknown'}}};
+  await attempt();
+  // サーバーのAIが使えないとき(上限・未設定・混雑)は、次に使えるものに切り替えて、もう一度試す
+  if(!verdict&&failure&&be==='server'&&['budget_exceeded','ai_not_configured','rate_limited'].includes(failure.code)){
+    if(failure.code==='rate_limited')serverRetryAt=Date.now()+30000;else serverBlocked=true;
+    const be2=aiBackend();
+    if(be2&&S&&S.phase==='judging'&&S.queue[S.i]===e){be=be2;await attempt()}
+  }
   if(!S||S.phase!=='judging'||S.queue[S.i]!==e)return;
   if(verdict){
-    finalize(e,{ok:verdict.correct,ai:1,raw:typed,sec,note:`AI判定(${beLabel(be)}): ${verdict.correct?'意味が合っています':'意味が違います'}${verdict.reason?`(${verdict.reason})`:''}`});
+    const low=be==='server'&&aiRemain!=null&&aiRemain<0.05?`(AI判定の残り $${aiRemain.toFixed(2)})`:'';
+    finalize(e,{ok:verdict.correct,ai:1,raw:typed,sec,note:`AI判定(${beLabel(be)}): ${verdict.correct?'意味が合っています':'意味が違います'}${verdict.reason?`(${verdict.reason})`:''}${low}`});
     return;
   }
   const code=failure.code;
   try{console.warn('AI判定エラー',be,code,failure.status,failure.detail)}catch(x){}
   if(be==='sample'&&AI_OFF.includes(code))sampleBlocked=true;
   if(be==='key'){if(KEY_OFF.includes(code))keyBlocked=true;else if(code==='network')keyRetryAt=Date.now()+60000}
+  if(be==='server'){
+    if(code==='bad_token'&&acct){acct.expired=true;saveAcct()}
+    else if(code==='budget_exceeded'||code==='ai_not_configured')serverBlocked=true;
+    else if(code==='network'||code==='bad_response'||code==='rate_limited')serverRetryAt=Date.now()+30000;
+  }
   refreshAiState();
   finalize(e,{ok:false,raw:typed,sec,note:aiErrNote(failure,be)});
 }

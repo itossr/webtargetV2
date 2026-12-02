@@ -1172,7 +1172,7 @@ function renderAiNote(){
   const el=document.getElementById('ainote'); if(!el)return;
   const be=aiBackend();
   el.textContent=aiState==='checking'?'AI判定: 確認中…'
-    :be==='server'?'AI判定: 使えます(このアプリのAI。1人あたり約$0.30まで、無料)。答えが模範解答と違うとき、意味が合っているかをAIが判定します。'
+    :be==='server'?'AI判定: 使えます(このアプリのAI。1人あたり毎月$0.30まで、無料)。答えが模範解答と違うとき、意味が合っているかをAIが判定します。'
     :be==='sample'?'AI判定: 使えます(Claudeの機能)。答えが模範解答と違うとき、意味が合っているかをClaudeが判定します。初回は利用の許可を求められます。'
     :be==='key'?'AI判定: 使えます(あなたのAPIキー)。答えが模範解答と違うとき、意味が合っているかをAIが判定します。'
     :'AI判定: 使えません。模範解答との一致だけで判定します(違う場合は「正解として扱う」で直せます)。下の設定でAPIキーを入れると使えます。';
@@ -1205,7 +1205,7 @@ function refreshServerStatus(){
     if(!r||!r.ok){e2.textContent='このアプリのAI判定: 状況を読み込めませんでした。';return}
     if(!r.enabled){e2.textContent='このアプリのAI判定: まだ設定されていません(先生がAPIキーを設定すると使えます)。';return}
     aiRemain=r.remaining;
-    e2.textContent=`このアプリのAI判定: 1人あたり $${r.cap.toFixed(2)} まで、無料で使えます。使った額 $${r.used.toFixed(4)} / 残り $${r.remaining.toFixed(4)}`;
+    e2.textContent=`このアプリのAI判定: 1人あたり毎月 $${r.cap.toFixed(2)} まで、無料で使えます(毎月1日に回復)。今月使った額 $${r.used.toFixed(4)} / 残り $${r.remaining.toFixed(4)}`;
   });
 }
 function bindAiSettings(){
@@ -1265,7 +1265,7 @@ const AIERR={
   upstream_error:'AIのサーバーでエラーが出たため、模範解答との一致だけで判定しました。',
   invalid_json:'AIの返答を読み取れなかったため、模範解答との一致だけで判定しました。',
   network:'AIに接続できなかったため、模範解答との一致だけで判定しました(1分後にもう一度試します)。',
-  budget_exceeded:'このアプリのAI判定の上限(1人あたり約$0.30)に達しました。模範解答との一致だけで判定します(自分のAPIキーを設定すると、続けて使えます)。',
+  budget_exceeded:'このアプリのAI判定の、今月の上限(1人あたり$0.30)に達しました。来月の1日に回復します。それまでは、模範解答との一致だけで判定します(自分のAPIキーを設定すると、続けて使えます)。',
   ai_not_configured:'サーバーのAI判定がまだ設定されていないため、模範解答との一致だけで判定しました。',
   ai_unreachable:'AIのサーバーに接続できなかったため、模範解答との一致だけで判定しました。',
   bad_request:'AIへの依頼が受け付けられなかったため、模範解答との一致だけで判定しました。',
@@ -1293,21 +1293,25 @@ function parseVerdict(t){
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function keyCall(prompt,signal){
-  for(let attempt=0;attempt<2;attempt++){
+  // Haiku 5.5 は、標準で「考える処理」をする(その分、遅く、max_tokens も使う)。判定には要らないので切る。受け付けられなければ、エフォートを低くする
+  const bodies=[{max_tokens:300,thinking:{type:'disabled'}},{max_tokens:800,output_config:{effort:'low'}}];
+  let variant=0;
+  for(let attempt=0;attempt<4;attempt++){
     let res;
     try{
       res=await fetch('https://api.anthropic.com/v1/messages',{
         method:'POST',signal,
         headers:{'content-type':'application/json','x-api-key':aiCfg.key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-        body:JSON.stringify({model:aiCfg.model||DEFAULT_MODEL,max_tokens:600,messages:[{role:'user',content:prompt}]}),
+        body:JSON.stringify(Object.assign({model:aiCfg.model||DEFAULT_MODEL,messages:[{role:'user',content:prompt}]},bodies[variant])),
       });
     }catch(err){
       if(err&&err.name==='AbortError')throw {code:'cancelled'};
-      if(attempt===0){await sleep(800);continue}
+      if(attempt<2){await sleep(800);continue}
       throw {code:'network'};
     }
     if(!res.ok){
-      if(res.status>=500&&attempt===0){await sleep(800);continue}
+      if(res.status===400&&variant===0){variant=1;continue}   // 「考える処理を切る」指定が受け付けられないとき
+      if(res.status>=500&&attempt<2){await sleep(800);continue}
       let detail='';try{const j=await res.json();detail=(j&&j.error&&j.error.message)||''}catch(e){}
       const code=res.status===401||res.status===403?'invalid_key':res.status===404?'model_not_found':res.status===429?'rate_limited':res.status===400?'bad_request':'upstream_error';
       throw {code,status:res.status,detail};
@@ -1350,8 +1354,13 @@ async function aiJudge(en,ja,answer,signal,be){
 }
 
 /* ---------- Quiz ---------- */
+function prewarmAi(){
+  // Apps Script は、しばらく使われないと、最初の1回が遅い。セッションの最初に軽く呼んで、起こしておく
+  if(typeof ACCT_ON!=='undefined'&&ACCT_ON&&acct&&acct.tok&&!acct.expired&&cfg.dir==='ej')api('aiStatus',{tok:acct.tok,acct:acct.id});
+}
 function question(){
   const e=S.queue[S.i];
+  if(S.i===0&&!S.warm){S.warm=true;prewarmAi()}
   const [no,en,ja]=e.item;
   S.phase='answer';S.last=null;
   const ej=cfg.dir==='ej';
@@ -1408,6 +1417,7 @@ function judge(giveup){
   const mv=giveup?null:variants(en).find(v=>fold(v)===fold(typed));
   finalize(e,{ok:!!mv,giveup,raw,sec,v:mv});
 }
+const AI_TIMEOUT_MS=15000;   // AIの返事を待つ最長の時間
 async function judgeEj(e,typed,giveup,sec){
   const [no,en,ja]=e.item;
   if(giveup){finalize(e,{ok:false,giveup:true,raw:'',sec});return}
@@ -1417,22 +1427,31 @@ async function judgeEj(e,typed,giveup,sec){
   S.phase='judging';
   const ctl=new AbortController(); S.ctl=ctl;
   $('#fb').className='fb';
-  $('#fb').innerHTML=`<div class="verdict">AI判定中…</div><p class="next">模範解答と違うため、意味が合っているかをAIが確認しています(${beLabel(be)})。</p>`;
+  // 待っている間に、模範解答をすぐ見られるようにする(自分でも見比べられる)
+  $('#fb').innerHTML=`<div class="verdict">AI判定中…<span class="meta" id="aitick">0秒</span></div><div class="typed typed-ja">${esc(typed)}</div><div class="correct ja">${esc(ja)}</div><p class="next">模範解答と違うため、意味が合っているかをAIが確認しています(${beLabel(be)})。模範解答は、いま見比べられます。</p>`;
   $('#actions').innerHTML='<button class="btn" id="aicancel">待たずに進む(不正解扱い)</button>';
   $('#kbd').textContent='';
   $('#aicancel').onclick=()=>ctl.abort();
+  let timedOut=false;
+  const t0=performance.now();
+  const tick=setInterval(()=>{const el=document.getElementById('aitick');if(el)el.textContent=Math.floor((performance.now()-t0)/1000)+'秒'},1000);
+  const timer=setTimeout(()=>{timedOut=true;ctl.abort()},AI_TIMEOUT_MS);
   let verdict=null,failure=null;
   const attempt=async()=>{try{verdict=await aiJudge(en,ja,typed,ctl.signal,be);failure=null}catch(err){verdict=null;failure=err||{code:'unknown'}}};
   await attempt();
+  clearInterval(tick);
   // サーバーのAIが使えないとき(上限・未設定・混雑)は、次に使えるものに切り替えて、もう一度試す
   if(!verdict&&failure&&be==='server'&&['budget_exceeded','ai_not_configured','rate_limited'].includes(failure.code)){
-    if(failure.code==='rate_limited')serverRetryAt=Date.now()+30000;else serverBlocked=true;
+    if(failure.code==='rate_limited')serverRetryAt=Date.now()+30000;
+    else if(failure.code==='budget_exceeded')serverRetryAt=Date.now()+600000;   // 月が変われば回復するので、10分ごとに確かめる
+    else serverBlocked=true;
     const be2=aiBackend();
-    if(be2&&S&&S.phase==='judging'&&S.queue[S.i]===e){be=be2;await attempt()}
+    if(be2&&S&&S.phase==='judging'&&S.queue[S.i]===e&&!timedOut){be=be2;await attempt()}
   }
+  clearTimeout(timer);
   if(!S||S.phase!=='judging'||S.queue[S.i]!==e)return;
   if(verdict){
-    const low=be==='server'&&aiRemain!=null&&aiRemain<0.05?`(AI判定の残り $${aiRemain.toFixed(2)})`:'';
+    const low=be==='server'&&aiRemain!=null&&aiRemain<0.05?`(今月のAI判定の残り $${aiRemain.toFixed(2)})`:'';
     finalize(e,{ok:verdict.correct,ai:1,raw:typed,sec,note:`AI判定(${beLabel(be)}): ${verdict.correct?'意味が合っています':'意味が違います'}${verdict.reason?`(${verdict.reason})`:''}${low}`});
     return;
   }
@@ -1442,11 +1461,12 @@ async function judgeEj(e,typed,giveup,sec){
   if(be==='key'){if(KEY_OFF.includes(code))keyBlocked=true;else if(code==='network')keyRetryAt=Date.now()+60000}
   if(be==='server'){
     if(code==='bad_token'&&acct){acct.expired=true;saveAcct()}
-    else if(code==='budget_exceeded'||code==='ai_not_configured')serverBlocked=true;
+    else if(code==='budget_exceeded')serverRetryAt=Date.now()+600000;
+    else if(code==='ai_not_configured')serverBlocked=true;
     else if(code==='network'||code==='bad_response'||code==='rate_limited')serverRetryAt=Date.now()+30000;
   }
   refreshAiState();
-  finalize(e,{ok:false,raw:typed,sec,note:aiErrNote(failure,be)});
+  finalize(e,{ok:false,raw:typed,sec,note:timedOut?'AIの返事が遅かったため、いったん不正解にしました(模範解答は上のとおり)。合っているときは、「正解として扱う」を押してください。':aiErrNote(failure,be)});
 }
 function takeSnap(e){
   const en=e.item[1], cl=o=>o?JSON.parse(JSON.stringify(o)):null;

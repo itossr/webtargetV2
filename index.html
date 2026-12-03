@@ -158,6 +158,7 @@ details.rules li{margin:6px 0}
 table.rank{border-collapse:collapse;width:100%}
 table.rank th,table.rank td{border-bottom:1px solid var(--rule);padding:6px 8px;text-align:left}
 table.rank td:last-child,table.rank th:last-child{text-align:right}
+table.rank tr.gap td{text-align:center;color:var(--sub);border-bottom:0}
 table.rank tr.me td{background:var(--tint-green);font-weight:700}
 .scroll{overflow-x:auto}
 </style>
@@ -837,6 +838,7 @@ function rankRulesHTML(){
     <li>1つの単語帳の半分以上を定着させた: <b>+100</b>、すべて定着させた: <b>+500</b>(半分のボーナスにさらに加わります)</li>
     <li>日本語→英語と英語→日本語は、別々に数えます。単語の点数は「今日の学習」の回答だけが対象です(学習時間は、自由練習・確認テストも数えます)。</li>
     <li>「今月」は毎月1日(日本時間)にリセットされます。「通算」は全期間の合計です。</li>
+    <li>ランキングには、上位10人と、あなた自身の順位だけが表示されます。</li>
     </ul></details>`;
 }
 async function rankPanel(){
@@ -869,10 +871,11 @@ function renderRank(){
   const f=v=>(Math.round(v*10)/10).toFixed(1);
   const rows=L.top.map(r=>`<tr${r.me?' class="me"':''}><td>${r.rank}</td><td>${esc(r.name)}${r.me?'(あなた)':''}</td><td>${f(r.score)}</td></tr>`).join('');
   const me=L.me,inTop=L.top.some(r=>r.me);
+  // 上位10人に入っていないときは、自分の行だけを、区切りのあとに足す(ほかの人の名前は、サーバーから届かない)
+  const ownRow=(me&&!inTop)?(me.rank?`<tr class="gap"><td colspan="3">⋮</td></tr><tr class="me"><td>${me.rank}</td><td>${esc(rankData.name||'あなた')}(あなた)</td><td>${f(me.score)}</td></tr>`:`<tr class="gap"><td colspan="3">あなたは、まだスコアがありません(ランク外)</td></tr>`):'';
   const b=me&&me.b;
-  el.innerHTML=`<p class="note" style="margin:0 0 6px">${label}のランキング(参加 ${L.n}人)</p>
-    <div class="scroll"><table class="rank"><tr><th>順位</th><th>ニックネーム</th><th>スコア</th></tr>${rows||'<tr><td colspan="3">まだ記録がありません</td></tr>'}</table></div>
-    ${me&&!inTop?`<p class="note" style="margin-top:8px">あなたの順位: ${me.rank?me.rank+'位':'ランク外(スコア0)'}(${f(me.score)})</p>`:''}
+  el.innerHTML=`<p class="note" style="margin:0 0 6px">${label}のランキング(上位10人と、あなたの順位。参加 ${L.n}人)</p>
+    <div class="scroll"><table class="rank"><tr><th>順位</th><th>ニックネーム</th><th>スコア</th></tr>${rows||'<tr><td colspan="3">まだ記録がありません</td></tr>'}${ownRow}</table></div>
     ${b?`<p class="note" style="margin:12px 0 4px">あなたのスコアの内訳(${label})</p>
     <div class="plan-grid" style="margin-top:4px">
       <div class="stat"><span class="k">学習時間</span><span class="v">${b.hours.toFixed(2)}<small>時間</small></span><span class="s">+${f(b.pTime)}</span></div>

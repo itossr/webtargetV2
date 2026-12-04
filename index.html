@@ -845,7 +845,7 @@ function rankRulesHTML(){
 }
 async function rankPanel(){
   if(!acct||acct.expired){home();return}
-  const seg=[['today','今日'],['yday','昨日'],['cur','今月'],['prev','先月'],['total','通算']].map(([v,l])=>`<button type="button" data-k="${v}" aria-pressed="${rankSel===v}">${l}</button>`).join('');
+  const seg=[['today','今日'],['cur','今月'],['total','通算']].map(([v,l])=>`<button type="button" data-k="${v}" aria-pressed="${rankSel===v}">${l}</button>`).join('');
   $('#panel').innerHTML=`<div class="seg" id="rk-seg">${seg}</div><div id="rk-body" style="margin-top:12px"><p class="note">読み込み中…</p></div>
     <div class="row2"><button type="button" class="btn" id="rk-refresh">更新</button></div>${rankRulesHTML()}`;
   $('#rk-seg').addEventListener('click',e=>{
@@ -885,7 +885,7 @@ function renderRank(){
   const dnote=daily?(rankSel==='today'
     ?`<p class="note" style="margin:0 0 6px">日付が変わると(日本時間0時)、いまの1位に <b>+${bn[0]}</b>、2位に <b>+${bn[1]}</b>、3位に <b>+${bn[2]}</b> が、「今月」と「通算」に加わります。${me&&me.bonus?`いまの順位(${me.rank}位)のままなら、あなたには <b>+${me.bonus}</b> が加わります。`:''}</p>`
     :`<p class="note" style="margin:0 0 6px">昨日の1〜3位には、<b>+${bn[0]} / +${bn[1]} / +${bn[2]}</b> が「今月」と「通算」に加わりました。${me&&me.bonus?`あなたは ${me.rank}位で、<b>+${me.bonus}</b> が加わりました。`:''}</p>`):'';
-  el.innerHTML=`<p class="note" style="margin:0 0 6px">${label}のランキング(上位10人と、あなたの順位。${daily?'この日のスコアがある人':'参加'} ${L.n}人)</p>${dnote}
+  el.innerHTML=`${dnote}
     <div class="scroll"><table class="rank"><tr><th>順位</th><th>ニックネーム</th><th>スコア</th>${daily?'<th>ボーナス</th>':''}</tr>${rows||`<tr><td colspan="${cols}">まだ記録がありません</td></tr>`}${ownRow}</table></div>
     ${b?`<p class="note" style="margin:12px 0 4px">あなたのスコアの内訳(${label})</p>
     <div class="plan-grid" style="margin-top:4px">

@@ -555,7 +555,8 @@ function home(){
       ${ACCT_ON?`<button type="button" role="tab" data-tab="rank" aria-selected="${cfg.tab==='rank'}">ランキング</button>`:''}
       <button type="button" role="tab" data-tab="log" aria-selected="${cfg.tab==='log'}">記録</button>
     </div>
-    <section class="paper panel" id="panel"></section>`;
+    <section class="paper panel" id="panel"></section>
+    <p class="note" style="text-align:center;margin:18px 0 6px">このサイトを学校内で自由に共有していただけると嬉しいです！</p>`;
   $('#gear').onclick=()=>openSettings();
   if(ACCT_ON)$('#acctbtn').onclick=()=>openAccount();
   $('#books').addEventListener('click',e=>{
@@ -832,12 +833,12 @@ const monthLabel=mk=>{const p=String(mk).split('-');return `${p[0]}年${+p[1]}�
 const rkDayLabel=dk=>{const p=String(dk).split('-');return `${+p[1]}月${+p[2]}日`};
 function rankRulesHTML(){
   return `<details class="rules"><summary>スコアのルール</summary><ul>
-    <li>学習時間: 1時間ごとに <b>+5</b>(回答の間隔で数えます。2分以上の放置は、2分までしか数えません)。</li>
+    <li>学習時間: 1時間ごとに <b>+10</b>(回答の間隔で数えます。2分以上の放置は、2分までしか数えません)。</li>
     <li>その英単語を1度でも学習した: <b>+0.1</b></li>
     <li>その英単語を定着させた(復習の間隔が5日以上になった): 必須・ターゲット1900 <b>+0.3</b> / 上級・EX2400・パス単1900 <b>+0.35</b> / 最上級・ターゲット1000 <b>+0.4</b></li>
     <li>その英単語を完全定着させた: 必須・ターゲット1900 <b>+0.5</b> / 上級・EX2400・パス単1900 <b>+0.6</b> / 最上級・ターゲット1000 <b>+0.7</b>(上の定着の点数にさらに加わります)</li>
     <li>1つの単語帳の半分以上を定着させた: <b>+100</b>、すべて定着させた: <b>+500</b>(半分のボーナスにさらに加わります)</li>
-    <li>日本語→英語と英語→日本語は、別々に数えます。単語の点数は「今日の学習」の回答だけが対象です(学習時間は、自由練習・確認テストも数えます)。</li>
+    <li>日本語→英語と英語→日本語は、別々に数えます。単語の点数(学習・定着など)は「今日の学習」の回答だけが対象です。自由練習と確認テストは、学習時間に加えて、<b>正解するごとに +0.1</b> が加わります。</li>
     <li>「今月」は毎月1日(日本時間)にリセットされます。「通算」は全期間の合計です。</li>
     <li>「今日」「昨日」は、その日だけに取ったスコアのランキングです。日付が変わると(日本時間0時)、前日の <b>1位に+50、2位に+25、3位に+10</b> が、前日が属する月の「今月」と「通算」のスコアに加わります(同点は同じ順位で、同じ点です。その日のスコアが0の人には加わりません)。</li>
     <li>ランキングには、上位10人と、あなた自身の順位だけが表示されます。</li>
@@ -894,6 +895,8 @@ function renderRank(){
       <div class="stat"><span class="k">定着した単語</span><span class="v">${b.reach}<small>語</small></span><span class="s">+${f(b.pReach)}</span></div>
       <div class="stat"><span class="k">完全定着した単語</span><span class="v">${b.mast}<small>語</small></span><span class="s">+${f(b.pMast)}</span></div>
       <div class="stat"><span class="k">単語帳ボーナス</span><span class="v">${b.half+b.all}<small>回</small></span><span class="s">+${f(b.pBonus)}</span></div>
+      <div class="stat"><span class="k">自由練習の正解</span><span class="v">${b.fOk||0}<small>問</small></span><span class="s">+${f(b.pFree||0)}</span></div>
+      <div class="stat"><span class="k">確認テストの正解</span><span class="v">${b.tOk||0}<small>問</small></span><span class="s">+${f(b.pTest||0)}</span></div>
       ${daily?'':`<div class="stat"><span class="k">デイリーボーナス</span><span class="v">${b.dwin||0}<small>回</small></span><span class="s">+${f(b.pDaily||0)}</span></div>`}
       <div class="stat"><span class="k">合計スコア</span><span class="v">${f(b.score)}</span></div></div>`:''}`;
 }

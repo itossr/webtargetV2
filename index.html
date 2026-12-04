@@ -306,7 +306,7 @@ function analyze(evs,opt){
 }
 
 /* ---------- 学習データの記録(同意した人だけ) ---------- */
-const COLLECT_URL='';   // 学習データの自動送信先(Google Apps Script のウェブアプリURL)。空なら送信しません
+const COLLECT_URL='https://script.google.com/macros/s/AKfycbw-tuNhERHLc4Vq6lkWcoJQGvCyv_QfSpSJJnNyjTBhNqPpr7Hbr0eCYARisZUGq2d7Dw/exec';   // 学習データの自動送信先(Google Apps Script のウェブアプリURL)。空なら送信しません
 const LEARNERKEY='eitango-kakitori:learner', LOGMETA='eitango-kakitori:logmeta', LOGC='eitango-kakitori:logc:', TESTKEY='eitango-kakitori:tests1';
 const CHUNK=500, MAXCHUNKS=24, CONSOL_DAYS=5;
 const rid=n=>{

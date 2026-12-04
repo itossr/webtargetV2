@@ -306,7 +306,7 @@ function analyze(evs,opt){
 }
 
 /* ---------- 学習データの記録(同意した人だけ) ---------- */
-const COLLECT_URL='https://script.google.com/macros/s/AKfycbw-tuNhERHLc4Vq6lkWcoJQGvCyv_QfSpSJJnNyjTBhNqPpr7Hbr0eCYARisZUGq2d7Dw/exec';   // 学習データの自動送信先(Google Apps Script のウェブアプリURL)。空なら送信しません
+const COLLECT_URL='';   // 学習データの自動送信先(Google Apps Script のウェブアプリURL)。空なら送信しません
 const LEARNERKEY='eitango-kakitori:learner', LOGMETA='eitango-kakitori:logmeta', LOGC='eitango-kakitori:logc:', TESTKEY='eitango-kakitori:tests1';
 const CHUNK=500, MAXCHUNKS=24, CONSOL_DAYS=5;
 const rid=n=>{
@@ -827,8 +827,9 @@ async function syncAll(opt){
   finally{syncing=false}
 }
 
-let rankData=null,rankSel='cur';
+let rankData=null,rankSel='today';
 const monthLabel=mk=>{const p=String(mk).split('-');return `${p[0]}年${+p[1]}月`};
+const rkDayLabel=dk=>{const p=String(dk).split('-');return `${+p[1]}月${+p[2]}日`};
 function rankRulesHTML(){
   return `<details class="rules"><summary>スコアのルール</summary><ul>
     <li>学習時間: 1時間ごとに <b>+5</b>(回答の間隔で数えます。2分以上の放置は、2分までしか数えません)。</li>
@@ -838,12 +839,13 @@ function rankRulesHTML(){
     <li>1つの単語帳の半分以上を定着させた: <b>+100</b>、すべて定着させた: <b>+500</b>(半分のボーナスにさらに加わります)</li>
     <li>日本語→英語と英語→日本語は、別々に数えます。単語の点数は「今日の学習」の回答だけが対象です(学習時間は、自由練習・確認テストも数えます)。</li>
     <li>「今月」は毎月1日(日本時間)にリセットされます。「通算」は全期間の合計です。</li>
+    <li>「今日」「昨日」は、その日だけに取ったスコアのランキングです。日付が変わると(日本時間0時)、前日の <b>1位に+50、2位に+25、3位に+10</b> が、前日が属する月の「今月」と「通算」のスコアに加わります(同点は同じ順位で、同じ点です。その日のスコアが0の人には加わりません)。</li>
     <li>ランキングには、上位10人と、あなた自身の順位だけが表示されます。</li>
     </ul></details>`;
 }
 async function rankPanel(){
   if(!acct||acct.expired){home();return}
-  const seg=[['cur','今月'],['prev','先月'],['total','通算']].map(([v,l])=>`<button type="button" data-k="${v}" aria-pressed="${rankSel===v}">${l}</button>`).join('');
+  const seg=[['today','今日'],['yday','昨日'],['cur','今月'],['prev','先月'],['total','通算']].map(([v,l])=>`<button type="button" data-k="${v}" aria-pressed="${rankSel===v}">${l}</button>`).join('');
   $('#panel').innerHTML=`<div class="seg" id="rk-seg">${seg}</div><div id="rk-body" style="margin-top:12px"><p class="note">読み込み中…</p></div>
     <div class="row2"><button type="button" class="btn" id="rk-refresh">更新</button></div>${rankRulesHTML()}`;
   $('#rk-seg').addEventListener('click',e=>{
@@ -867,15 +869,24 @@ async function loadRank(){
 }
 function renderRank(){
   const el=document.getElementById('rk-body');if(!el||!rankData)return;
-  const L=rankData.lists[rankSel],label=rankSel==='cur'?monthLabel(rankData.cur):rankSel==='prev'?monthLabel(rankData.prev):'通算';
+  const L=rankData.lists[rankSel];
+  if(!L){el.innerHTML='<p class="note">「今日」「昨日」のランキングは、サーバー(Apps Script)を新しいバージョン(v10)に更新すると表示されます。</p>';return}
+  const daily=rankSel==='today'||rankSel==='yday';
+  const label=rankSel==='today'?`${rkDayLabel(rankData.today)}(今日)`:rankSel==='yday'?`${rkDayLabel(rankData.yday)}(昨日)`:rankSel==='cur'?monthLabel(rankData.cur):rankSel==='prev'?monthLabel(rankData.prev):'通算';
   const f=v=>(Math.round(v*10)/10).toFixed(1);
-  const rows=L.top.map(r=>`<tr${r.me?' class="me"':''}><td>${r.rank}</td><td>${esc(r.name)}${r.me?'(あなた)':''}</td><td>${f(r.score)}</td></tr>`).join('');
+  const cols=daily?4:3;
+  const bcell=x=>daily?`<td>${x&&x.bonus?`<b>+${x.bonus}</b>`:''}</td>`:'';
+  const rows=L.top.map(r=>`<tr${r.me?' class="me"':''}><td>${r.rank}</td><td>${esc(r.name)}${r.me?'(あなた)':''}</td><td>${f(r.score)}</td>${bcell(r)}</tr>`).join('');
   const me=L.me,inTop=L.top.some(r=>r.me);
   // 上位10人に入っていないときは、自分の行だけを、区切りのあとに足す(ほかの人の名前は、サーバーから届かない)
-  const ownRow=(me&&!inTop)?(me.rank?`<tr class="gap"><td colspan="3">⋮</td></tr><tr class="me"><td>${me.rank}</td><td>${esc(rankData.name||'あなた')}(あなた)</td><td>${f(me.score)}</td></tr>`:`<tr class="gap"><td colspan="3">あなたは、まだスコアがありません(ランク外)</td></tr>`):'';
+  const ownRow=(me&&!inTop)?(me.rank?`<tr class="gap"><td colspan="${cols}">⋮</td></tr><tr class="me"><td>${me.rank}</td><td>${esc(rankData.name||'あなた')}(あなた)</td><td>${f(me.score)}</td>${bcell(me)}</tr>`:`<tr class="gap"><td colspan="${cols}">あなたは、${daily?'この日はまだ':'まだ'}スコアがありません(ランク外)</td></tr>`):'';
   const b=me&&me.b;
-  el.innerHTML=`<p class="note" style="margin:0 0 6px">${label}のランキング(上位10人と、あなたの順位。参加 ${L.n}人)</p>
-    <div class="scroll"><table class="rank"><tr><th>順位</th><th>ニックネーム</th><th>スコア</th></tr>${rows||'<tr><td colspan="3">まだ記録がありません</td></tr>'}${ownRow}</table></div>
+  const bn=rankData.bonus||[50,25,10];
+  const dnote=daily?(rankSel==='today'
+    ?`<p class="note" style="margin:0 0 6px">日付が変わると(日本時間0時)、いまの1位に <b>+${bn[0]}</b>、2位に <b>+${bn[1]}</b>、3位に <b>+${bn[2]}</b> が、「今月」と「通算」に加わります。${me&&me.bonus?`いまの順位(${me.rank}位)のままなら、あなたには <b>+${me.bonus}</b> が加わります。`:''}</p>`
+    :`<p class="note" style="margin:0 0 6px">昨日の1〜3位には、<b>+${bn[0]} / +${bn[1]} / +${bn[2]}</b> が「今月」と「通算」に加わりました。${me&&me.bonus?`あなたは ${me.rank}位で、<b>+${me.bonus}</b> が加わりました。`:''}</p>`):'';
+  el.innerHTML=`<p class="note" style="margin:0 0 6px">${label}のランキング(上位10人と、あなたの順位。${daily?'この日のスコアがある人':'参加'} ${L.n}人)</p>${dnote}
+    <div class="scroll"><table class="rank"><tr><th>順位</th><th>ニックネーム</th><th>スコア</th>${daily?'<th>ボーナス</th>':''}</tr>${rows||`<tr><td colspan="${cols}">まだ記録がありません</td></tr>`}${ownRow}</table></div>
     ${b?`<p class="note" style="margin:12px 0 4px">あなたのスコアの内訳(${label})</p>
     <div class="plan-grid" style="margin-top:4px">
       <div class="stat"><span class="k">学習時間</span><span class="v">${b.hours.toFixed(2)}<small>時間</small></span><span class="s">+${f(b.pTime)}</span></div>
@@ -883,6 +894,7 @@ function renderRank(){
       <div class="stat"><span class="k">定着した単語</span><span class="v">${b.reach}<small>語</small></span><span class="s">+${f(b.pReach)}</span></div>
       <div class="stat"><span class="k">完全定着した単語</span><span class="v">${b.mast}<small>語</small></span><span class="s">+${f(b.pMast)}</span></div>
       <div class="stat"><span class="k">単語帳ボーナス</span><span class="v">${b.half+b.all}<small>回</small></span><span class="s">+${f(b.pBonus)}</span></div>
+      ${daily?'':`<div class="stat"><span class="k">デイリーボーナス</span><span class="v">${b.dwin||0}<small>回</small></span><span class="s">+${f(b.pDaily||0)}</span></div>`}
       <div class="stat"><span class="k">合計スコア</span><span class="v">${f(b.score)}</span></div></div>`:''}`;
 }
 

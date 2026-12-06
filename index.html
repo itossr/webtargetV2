@@ -164,6 +164,9 @@ table.rank tr.me td{background:var(--tint-green);font-weight:700}
 .meaning.cz{font-size:clamp(18px,4.6vw,24px);font-weight:400;min-height:0;margin:6px 0 10px}   /* 文全体は細めにして、問われている部分だけを目立たせる */
 .czen{font-family:var(--en);font-size:clamp(20px,5vw,26px);line-height:2.1;margin:0 0 18px;word-break:break-word}
 .czblank{display:inline-block;min-width:2.4em;height:1em;border-bottom:2px solid var(--ink);margin:0 .22em;vertical-align:baseline}
+.hintrow{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin:-4px 0 14px;font-size:14px}
+.hintrow .hintv{font-size:18px;color:var(--ink)}
+.hintrow .hintv b{font-family:var(--en);font-size:24px;color:var(--accent);margin-left:2px}
 .czu{font-weight:800;background:var(--tint-amber);color:var(--ink);padding:1px 4px;border-radius:3px;border-bottom:3px solid var(--accent);text-decoration:none;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .fb .czfull{font-family:var(--en);font-size:17px;color:var(--ink)}
 </style>
@@ -216,6 +219,21 @@ const fold=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().re
 const norm=s=>s.trim().toLowerCase().replace(/\s+/g,' ');
 const mkEntry=(book,item,kind,loop)=>({book,item,key:book.id+'|'+item[1],kind,loop:!!loop,cons:0,done:false,requeue:0});
 
+/* ---------- 単語ごとの「ヒント」(最初の1文字)。付けた単語には、それ以降ずっと、その人にだけ出る ---------- */
+// cfg.hints: 単語のキー(単語帳ID|英語) -> 付けた時刻(外したときは、時刻にマイナスを付ける)。アカウントの「設定」と一緒に、別の端末へ引き継ぐ
+const hintOn=k=>((cfg.hints||{})[k]||0)>0;
+const hintChar=e=>{const m=String(e.cz?e.cz.ans:e.item[1]).match(/[A-Za-z]/);return m?m[0]:''};
+function renderHint(e){
+  const row=document.getElementById('hintrow');if(!row)return;
+  const on=hintOn(e.key),c=hintChar(e);
+  row.innerHTML=`${on&&c?`<span class="hintv">ヒント: 最初の文字は <b lang="en">${esc(c)}</b></span>`:''}<button type="button" class="link" id="hintbtn">${on?'ヒントを外す':'この単語にヒントを付ける'}</button>`;
+  document.getElementById('hintbtn').onclick=()=>{
+    cfg.hints=cfg.hints||{};
+    cfg.hints[e.key]=(hintOn(e.key)?-1:1)*Date.now();
+    touchMeta();renderHint(e);
+    if(S&&S.phase==='answer'){const a=document.getElementById('ans');if(a&&a.focus)a.focus()}else if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
+  };
+}
 /* ---------- 熟語の穴埋め(日本語→英語のときだけ。問題はサーバーのAIが作り、wordlist に保存。2回目以降は同じものを使う) ---------- */
 const CLOZE_BOOKS=new Set(['target1000','pass1900','ex2400']);   // 熟語がある単語帳(英語が複数語の項目だけが対象)
 const CLOZE_AHEAD=4, CLOZE_TIMEOUT=25000, CLOZE_TIME_X=2.5;   // 何問先まで先に作らせるか / 待つ最長の時間(ms) / 熟語の穴埋めの、回答時間の基準の倍率
@@ -452,7 +470,7 @@ function thrCfg(){
 }
 function isCustomThr(){const t=thrCfg(),d=DEF_THR[cfg.dir]||DEF_THR.je;return t.sb!==d.sb||t.sc!==d.sc||t.ab!==d.ab||t.ac!==d.ac}
 const jaLen=s=>Array.from(String(s||'').normalize('NFKC').replace(/\s/g,'')).length;   // 英語→日本語: 回答した日本語の文字数
-function thresholds(v,k){k=k||1;const t=thrCfg(),L=typeof v==='number'?v:fold(v).length,S=(t.sb+t.sc*L)*k;return {S,A:Math.max(S,(t.ab+t.ac*L)*k)}}
+function thresholds(v,k){k=k||1;const t=thrCfg(),L=typeof v==='number'?v:fold(String(v==null?'':v)).length,S=(t.sb+t.sc*L)*k;return {S,A:Math.max(S,(t.ab+t.ac*L)*k)}}
 function thrRulesText(){
   const t=thrCfg();
   const u=cfg.dir==='ej'?'回答した日本語の文字数':'英語の文字数';
@@ -872,6 +890,13 @@ async function syncAll(opt){
     lsSet(DIRTYKEY,Array.from(dirty));
     // 設定(1日の語数・判定の秒数など)と、確認テストの履歴
     const rm=remote['meta|']||{};
+    let hintDiff=false;
+    {   // ヒント: 別の端末で付けた・外したものを取り込む(同じ単語は、新しいほうを採用)
+      const rh=(rm.hints&&typeof rm.hints==='object')?rm.hints:{};cfg.hints=cfg.hints||{};
+      for(const k in rh){const ts=+rh[k]||0,lt=+cfg.hints[k]||0;if(Math.abs(ts)>Math.abs(lt)){cfg.hints[k]=ts;changed=true}}
+      saveCfg();
+      hintDiff=Object.keys(cfg.hints).some(k=>(+rh[k]||0)!==cfg.hints[k]);
+    }
     if((rm.metaU||0)>(cfg.metaU||0)){
       if(rm.daily>=1)cfg.daily=rm.daily;if(rm.newOrder)cfg.newOrder=rm.newOrder;if(rm.thr&&typeof rm.thr==='object')cfg.thr=rm.thr;
       cfg.metaU=rm.metaU;cfg.metaDirty=false;saveCfg();changed=true;
@@ -881,8 +906,8 @@ async function syncAll(opt){
       for(const x of rm.hist)if(x&&!have.has(x.t)){testHist.push(x);add=true}
       if(add){testHist.sort((a,b)=>a.t-b.t);saveTests()}
     }
-    if(cfg.metaDirty||!remote['meta|']||(Array.isArray(rm.hist)?rm.hist.length:0)!==testHist.length){
-      const r=await api('syncPut',{tok:acct.tok,acct:acct.id,d:'meta',b:'',json:JSON.stringify({metaU:cfg.metaU||0,daily:cfg.daily,newOrder:cfg.newOrder,thr:cfg.thr,hist:testHist.slice(-100)})});
+    if(cfg.metaDirty||hintDiff||!remote['meta|']||(Array.isArray(rm.hist)?rm.hist.length:0)!==testHist.length){
+      const r=await api('syncPut',{tok:acct.tok,acct:acct.id,d:'meta',b:'',json:JSON.stringify({metaU:cfg.metaU||0,daily:cfg.daily,newOrder:cfg.newOrder,thr:cfg.thr,hints:cfg.hints||{},hist:testHist.slice(-100)})});
       if(r&&r.ok){cfg.metaDirty=false;saveCfg()}
     }
     return {ok:true,changed};
@@ -1461,6 +1486,7 @@ function question(){
       <p class="no">${esc(e.book.name)}　No.${esc(no)}${tag?`<span class="tag">${tag}</span>`:''}</p>
       ${ej?`<h2 class="eword">${esc(en)}</h2>`:e.cz?czHTML(e.cz):`<h2 class="meaning">${esc(maskMeaning(ja,en))}</h2>`}
       <input class="answer${ej?' ja':''}" id="ans" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" lang="${ej?'ja':'en'}" inputmode="text" aria-label="${ej?'日本語で意味を答える':e.cz?'空所に入る英語を答える':'英語で答える'}"${ej?' placeholder="日本語で意味を入力"':e.cz?' placeholder="空所に入る語を入力(語の間はスペース)"':''}>
+      ${ej?'':'<div class="hintrow" id="hintrow"></div>'}
       <div class="fb" id="fb" aria-live="polite"></div>
       <div class="actions" id="actions">
         <button class="btn" id="giveup">わからない</button>
@@ -1471,6 +1497,7 @@ function question(){
   $('#quit').onclick=home;
   $('#giveup').onclick=()=>judge(true);
   $('#check').onclick=()=>judge(false);
+  if(!ej)renderHint(e);
   $('#ans').focus();
   S.t0=performance.now();
 }
@@ -1584,7 +1611,7 @@ function finalize(e,r){
   S.phase='feedback'; S.ctl=null;
   $('#ans').disabled=true;
   const snap=takeSnap(e);
-  const v=ej?jaLen(r.raw||''):r.v;   // 英日は、回答した日本語の文字数で判定
+  const v=ej?jaLen(r.raw||''):((r.v==null&&e.cz)?e.cz.ans:r.v);   // 英日は、回答した日本語の文字数で判定 / 熟語の穴埋めは、正解の語の文字数(「正解として扱う」のときも使う)
   const tk=e.cz?CLOZE_TIME_X:1;       // 熟語の穴埋めは、秒数の基準を2.5倍にする
   let g,msg='',meta='',insIdx=null;
   if(S.mode==='srs'){

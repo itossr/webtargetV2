@@ -164,6 +164,7 @@ table.rank tr.me td{background:var(--tint-green);font-weight:700}
 .meaning.cz{font-size:clamp(18px,4.6vw,24px);min-height:0;margin:6px 0 10px}
 .czen{font-family:var(--en);font-size:clamp(20px,5vw,26px);line-height:2.1;margin:0 0 18px;word-break:break-word}
 .czblank{display:inline-block;min-width:2.4em;height:1em;border-bottom:2px solid var(--ink);margin:0 .22em;vertical-align:baseline}
+.czu{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:5px}
 .fb .czfull{font-family:var(--en);font-size:17px;color:var(--ink)}
 </style>
 </head>
@@ -217,7 +218,7 @@ const mkEntry=(book,item,kind,loop)=>({book,item,key:book.id+'|'+item[1],kind,lo
 
 /* ---------- 熟語の穴埋め(日本語→英語のときだけ。問題はサーバーのAIが作り、wordlist に保存。2回目以降は同じものを使う) ---------- */
 const CLOZE_BOOKS=new Set(['target1000','pass1900','ex2400']);   // 熟語がある単語帳(英語が複数語の項目だけが対象)
-const CLOZE_AHEAD=4, CLOZE_TIMEOUT=25000;   // 何問先まで先に作らせるか / 待つ最長の時間(ms)
+const CLOZE_AHEAD=4, CLOZE_TIMEOUT=25000, CLOZE_TIME_X=2.5;   // 何問先まで先に作らせるか / 待つ最長の時間(ms) / 熟語の穴埋めの、回答時間の基準の倍率
 const clozeCache=new Map(), clozeWait=new Map(), clozeFail=new Map();
 const clozeIs=e=>CLOZE_BOOKS.has(e.book.id)&&/\s/.test(e.item[1]);
 const clozeOn=e=>cfg.dir==='je'&&ACCT_ON&&!!(acct&&acct.tok&&!acct.expired)&&clozeIs(e);
@@ -249,7 +250,7 @@ function clozePrefetch(){
   clozeFetch([S.queue[S.i]]);
   clozeFetch(S.queue.slice(S.i+1,S.i+1+CLOZE_AHEAD));
 }
-const czJa=sj=>esc(sj).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>');
+const czJa=sj=>esc(sj).replace(/\*\*(.+?)\*\*/g,'<b class="czu">$1</b>');   // いま問われている部分(熟語の意味)に下線
 const czSent=(cz,mid)=>{const post=cz.post||'';return (cz.pre?esc(cz.pre)+' ':'')+mid+(/^[.,;:!?)\]]/.test(post)?'':' ')+esc(post)};
 const czHTML=cz=>{
   const blanks=cz.ans.split(' ').map(()=>'<span class="czblank"></span>').join('');
@@ -451,11 +452,11 @@ function thrCfg(){
 }
 function isCustomThr(){const t=thrCfg(),d=DEF_THR[cfg.dir]||DEF_THR.je;return t.sb!==d.sb||t.sc!==d.sc||t.ab!==d.ab||t.ac!==d.ac}
 const jaLen=s=>Array.from(String(s||'').normalize('NFKC').replace(/\s/g,'')).length;   // 英語→日本語: 回答した日本語の文字数
-function thresholds(v){const t=thrCfg(),L=typeof v==='number'?v:fold(v).length,S=t.sb+t.sc*L;return {S,A:Math.max(S,t.ab+t.ac*L)}}
+function thresholds(v,k){k=k||1;const t=thrCfg(),L=typeof v==='number'?v:fold(v).length,S=(t.sb+t.sc*L)*k;return {S,A:Math.max(S,(t.ab+t.ac*L)*k)}}
 function thrRulesText(){
   const t=thrCfg();
   const u=cfg.dir==='ej'?'回答した日本語の文字数':'英語の文字数';
-  return `<b>定着</b>は ${t.sb}秒＋${t.sc}秒×${u} 以内、<b>正解</b>は ${t.ab}秒＋${t.ac}秒×${u} 以内、それより遅い正解は<b>難しい</b>です。`;
+  return `<b>定着</b>は ${t.sb}秒＋${t.sc}秒×${u} 以内、<b>正解</b>は ${t.ab}秒＋${t.ac}秒×${u} 以内、それより遅い正解は<b>難しい</b>です。${cfg.dir==='je'?`(熟語の穴埋め問題は、これらの秒数の${CLOZE_TIME_X}倍です)`:''}`;
 }
 function thrSettingsHTML(){
   const t=thrCfg();
@@ -481,9 +482,9 @@ function bindThr(){
   $('#thrreset').onclick=()=>{delete cfg.thr[cfg.dir];touchMeta();openSettings('s-thr')};
   upd();
 }
-function gradeOf(ok,sec,v){
+function gradeOf(ok,sec,v,k){
   if(!ok)return 'X';
-  const t=thresholds(v);
+  const t=thresholds(v,k);
   return sec<=t.S?'S':sec<=t.A?'A':'H';
 }
 const GLABEL={S:'定着',A:'正解',H:'難しい',X:'不正解'};
@@ -1584,15 +1585,16 @@ function finalize(e,r){
   $('#ans').disabled=true;
   const snap=takeSnap(e);
   const v=ej?jaLen(r.raw||''):r.v;   // 英日は、回答した日本語の文字数で判定
+  const tk=e.cz?CLOZE_TIME_X:1;       // 熟語の穴埋めは、秒数の基準を2.5倍にする
   let g,msg='',meta='',insIdx=null;
   if(S.mode==='srs'){
-    g=gradeOf(r.ok,r.sec,v);
+    g=gradeOf(r.ok,r.sec,v,tk);
     msg=applySrs(e,g);
     {const stt=srs.words[e.key];if(stt){stt.u=Date.now();saveSrs()}markDirty(cfg.dir,e.book.id)}
     if(e.requeue){const idx=Math.min(S.i+1+e.requeue,S.queue.length);S.queue.splice(idx,0,e);insIdx=idx}
-    if(r.ok){const t=thresholds(v);meta=`${r.sec.toFixed(1)}秒(定着 ${t.S.toFixed(1)}秒 / 正解 ${t.A.toFixed(1)}秒 以内)`}
+    if(r.ok){const t=thresholds(v,tk);meta=`${r.sec.toFixed(1)}秒(定着 ${t.S.toFixed(1)}秒 / 正解 ${t.A.toFixed(1)}秒 以内)`}
   }else if(S.mode==='test'){
-    g=gradeOf(r.ok,r.sec,v);
+    g=gradeOf(r.ok,r.sec,v,tk);
     if(r.ok)meta=`${r.sec.toFixed(1)}秒`;
   }else{
     g=r.ok?'A':'X';

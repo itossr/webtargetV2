@@ -686,11 +686,14 @@ const ACCT_ON=!!COLLECT_URL;
 const ACCTKEY='eitango-kakitori:acct1';
 let acct=lsGet(ACCTKEY,null);
 function saveAcct(){if(acct)lsSet(ACCTKEY,acct);else{try{localStorage.removeItem(ACCTKEY)}catch(e){}}}
+const API_TIMEOUT=45000;   // サーバーが応答しないとき、画面が止まったままにならないように、待つ時間の上限(ms)
 async function api(a,payload,signal){
   if(!COLLECT_URL)return {ok:false,err:'disabled'};
-  let res;
+  let res,timedOut=false,timer=null;
+  if(!signal&&typeof AbortController!=='undefined'){const ctl=new AbortController();signal=ctl.signal;timer=setTimeout(()=>{timedOut=true;ctl.abort()},API_TIMEOUT)}
   try{res=await fetch(COLLECT_URL,{method:'POST',signal,headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({a},payload))})}
-  catch(e){return {ok:false,err:(e&&e.name==='AbortError')?'cancelled':'network'}}
+  catch(e){return {ok:false,err:timedOut?'timeout':(e&&e.name==='AbortError')?'cancelled':'network'}}
+  finally{if(timer&&!timedOut)clearTimeout(timer)}
   try{return await res.json()}catch(e){return {ok:false,err:'bad_response'}}
 }
 
@@ -703,6 +706,8 @@ const AUTHERR={
   bad_name:'ニックネームは2〜16文字で、文字・数字・_ - が使えます。',
   bad_pw:'パスワードの形式が正しくありません。',
   network:'通信できませんでした。電波の状態を確認して、もう一度試してください。',
+  timeout:'サーバーから時間内に返事がありませんでした。しばらくしてから、もう一度試してください。',
+  bad_response:'サーバーの返事を読み取れませんでした(サーバーを更新した直後は、少し待つと直ることがあります)。',
   server:'サーバーでエラーが出ました。時間をおいて試してください。',
   disabled:'このページではログインを使えません。',
   unknown_action:'サーバーのスクリプトが古いようです(作成者に更新を依頼してください)。',
@@ -948,7 +953,7 @@ function rankRulesHTML(){
     <li>1つの単語帳の半分以上を定着させた: <b>+100</b>、すべて定着させた: <b>+500</b>(半分のボーナスにさらに加わります)</li>
     <li>日本語→英語と英語→日本語は、別々に数えます。単語の点数(学習・定着など)は「今日の学習」の回答だけが対象です。自由練習と確認テストは、学習時間に加えて、<b>正解するごとに +0.1</b> が加わります。</li>
     <li>「今月」は毎月1日(日本時間)にリセットされます。「通算」は全期間の合計です。</li>
-    <li>「今日」「昨日」は、その日だけに取ったスコアのランキングです。日付が変わると(日本時間0時)、前日の <b>1位に+50、2位に+25、3位に+10</b> が、前日が属する月の「今月」と「通算」のスコアに加わります(同点は同じ順位で、同じ点です。その日のスコアが0の人には加わりません)。</li>
+    <li>「今日」は、その日だけに取ったスコアのランキングです。日付が変わると(日本時間0時)、前日の <b>1位に+50、2位に+25、3位に+10</b> が、前日が属する月の「今月」と「通算」のスコアに加わります(同点は同じ順位で、同じ点です。その日のスコアが0の人には加わりません)。</li>
     <li>ランキングには、上位10人と、あなた自身の順位だけが表示されます。</li>
     </ul></details>`;
 }
@@ -967,12 +972,17 @@ async function rankPanel(){
 async function loadRank(){
   const body=()=>document.getElementById('rk-body');
   if(body())body().innerHTML='<p class="note">読み込み中…</p>';
-  await flushUpload();
-  const r=await api('rank',{tok:acct.tok,acct:acct.id});
+  await Promise.race([flushUpload(),new Promise(r=>setTimeout(r,5000))]);   // 記録の送信が遅くても、ランキングの取得は待たせない
+  let r=await api('rank',{tok:acct.tok,acct:acct.id});
+  if(!r.ok&&['network','timeout','bad_response','server'].includes(r.err)){   // 一時的な失敗は、少し待って、もう一度試す
+    if(body())body().innerHTML='<p class="note">つながりにくいため、もう一度試しています…</p>';
+    await new Promise(x=>setTimeout(x,1500));
+    r=await api('rank',{tok:acct.tok,acct:acct.id});
+  }
   if(!body())return;
   if(!r.ok){
     if(r.err==='bad_token'){acct.expired=true;saveAcct();home();return}
-    body().innerHTML=`<p class="note" style="color:var(--red)">${esc(AUTHERR[r.err]||'ランキングを読み込めませんでした。')}</p>`;return;
+    body().innerHTML=`<p class="note" style="color:var(--red)">${esc(AUTHERR[r.err]||'ランキングを読み込めませんでした。')}<br><small>(エラーの種類: ${esc(r.err||'?')}${r.detail?' / '+esc(r.detail):''})</small></p>`;return;
   }
   rankData=r;renderRank();
 }

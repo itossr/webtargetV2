@@ -528,13 +528,18 @@ function applySrs(e,g){
       e.loop=true;e.cons=0;
       return '最初の学習からやり直しです。'+requeue(rnd(5,15));
     }
-    if(g!=='H'&&elapsed>=30){
-      s.done=true;s.r++;s.last=t;s.due=null;saveSrs();finish();S.mastered.push(e);
-      return `完全定着(${elapsed}日ぶりに正解)。今後は出題されません`;
-    }
+    const master=(m,iv)=>{s.done=true;s.r++;if(iv)s.iv=iv;s.last=t;s.due=null;saveSrs();finish();S.mastered.push(e);return m};
+    if(g!=='H'&&elapsed>=30)return master(`完全定着(${elapsed}日ぶりに正解)。今後は出題されません`);
     let iv;
     if(s.r<=1)iv=g==='S'?rnd(5,7):g==='A'?rnd(3,5):1;
-    else iv=Math.max(1,Math.round(elapsed*({H:1,A:2,S:3}[g])));
+    else{
+      // 予定より遅れて復習したときも、前回の間隔の2倍までを基準にする(長く放置しても、次の間隔が極端に延びない)
+      const base=Math.min(elapsed,Math.max(1,s.iv||1)*2);
+      iv=Math.max(1,Math.round(base*({H:1,A:2,S:3}[g])));
+    }
+    // 次の復習が30日以上先になる単語は、完全定着にする(「難しい」の正解は除く。その場合は29日までにとどめる)
+    if(g!=='H'&&iv>=30)return master(`完全定着(次の復習が${iv}日後になったため)。今後は出題されません`,iv);
+    if(iv>=30)iv=29;
     s.r++;s.iv=iv;s.last=t;s.due=t+iv;saveSrs();finish();
     return `次の復習: ${dayLabel(iv)}`;
   }
@@ -560,6 +565,20 @@ function applySrs(e,g){
   return g==='H'?'まだ定着していません。'+requeue(rnd(28,32)):'まだ覚えていません。'+requeue(rnd(5,15));
 }
 
+/* ---------- 一度だけ: すでに復習の間隔が30日以上になっている単語を、完全定着にする(新しい決まりに合わせる) ---------- */
+function migrate30(){
+  if(cfg.mig30)return;
+  for(const d of ['je','ej']){
+    const st=getStore(d);let changed=false;
+    for(const k in st.words){
+      const w=st.words[k];
+      if(!w.done&&(w.iv||0)>=30&&w.due!=null&&!w.lr){w.done=true;w.due=null;w.u=Date.now();changed=true;markDirty(d,k.split('|')[0])}
+    }
+    if(changed)setStore(d,st);
+  }
+  cfg.mig30=1;saveCfg();
+}
+
 /* ---------- 今日の計画 ---------- */
 function planToday(){
   const t=today();
@@ -573,11 +592,13 @@ function planToday(){
   const learning=[];   // 学習の途中でやめた単語(続きから再開する)
   for(const k in srs.words){const s=srs.words[k];if(s.lr===1&&s.first===undefined&&!s.done&&INDEX.has(k)&&k.startsWith(book.id+'|'))learning.push({k,s})}
   dueAll.sort((a,b)=>((a.s.r===0?0:1)-(b.s.r===0?0:1))||(a.s.due-b.s.due));
-  const perBook={};   // 復習の上限も単語帳ごと(新規語数の5倍まで)
-  const dueUse=dueAll.filter(x=>{const id=x.k.split('|')[0];perBook[id]=(perBook[id]||0)+1;return perBook[id]<=cfg.daily*5});
+  const doneRev={};   // 今日すでに復習を終えた語数(単語帳ごと)。上限から引く(中断して再開しても、上限分が補充されないように)
+  for(const k in srs.words){const s=srs.words[k];if(s.last===t&&s.first!==t&&!s.lr&&INDEX.has(k)){const id=k.split('|')[0];doneRev[id]=(doneRev[id]||0)+1}}
+  const perBook={};   // 復習の上限も単語帳ごと(新規語数の5倍まで。今日済みの分を含む)
+  const dueUse=dueAll.filter(x=>{const id=x.k.split('|')[0];perBook[id]=(perBook[id]||0)+1;return perBook[id]<=Math.max(0,cfg.daily*5-(doneRev[id]||0))});
   const newLeft=Math.max(0,cfg.daily-newToday-learning.length);
   const fresh=book.words.filter(w=>!srs.words[book.id+'|'+w[1]]);
-  return {t,dueAll,dueUse,learning,newToday,newLeft,fresh,newCount:Math.min(newLeft,fresh.length),book};
+  return {t,dueAll,dueUse,learning,newToday,newLeft,fresh,newCount:Math.min(newLeft,fresh.length),book,revDone:doneRev[book.id]||0};
 }
 function startToday(){
   const p=planToday();
@@ -1114,7 +1135,7 @@ function plan(){
   $('#plan').innerHTML=`
     <div class="plan-grid">
       <div class="stat"><span class="k">復習</span><span class="v">${p.dueUse.length}<small>語</small></span>
-        <span class="s">${p.dueAll.length>p.dueUse.length?`期限が来ている${p.dueAll.length}語のうち`:'期限が来ている語'}</span></div>
+        <span class="s">${p.dueAll.length>p.dueUse.length?`期限が来ている${p.dueAll.length}語のうち`:'期限が来ている語'}${p.revDone?`・今日済み ${p.revDone}語`:''}</span></div>
       <div class="stat"><span class="k">新規</span><span class="v">${newShow}<small>語</small></span>
         <span class="s">今日済み ${p.newToday} / ${cfg.daily}・${esc(p.book.name)}から${p.learning.length?`(学習の続き ${p.learning.length}語を含む)`:''}</span></div>
     </div>
@@ -1730,6 +1751,7 @@ function resultFree(){
   $('#again').onclick=()=>{cfg.book=book.id;startFree(makeFree())};
   $('#back').onclick=home;
 }
+migrate30();
 home();
 </script>
 </body>

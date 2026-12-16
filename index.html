@@ -386,7 +386,7 @@ function analyze(evs,opt){
 }
 
 /* ---------- 学習データの記録(同意した人だけ) ---------- */
-const COLLECT_URL='https://script.google.com/macros/s/AKfycbw-tuNhERHLc4Vq6lkWcoJQGvCyv_QfSpSJJnNyjTBhNqPpr7Hbr0eCYARisZUGq2d7Dw/exec';   // 学習データの自動送信先(Google Apps Script のウェブアプリURL)。空なら送信しません
+const COLLECT_URL='https://script.google.com/a/macros/gl.pen-kanagawa.ed.jp/s/AKfycbzLAYnNQcDumZRzEdchFPjWudg-cthIeBvi_WeoobYp3hoXk5FDkqS4in0cwDN77ARjcw/exec';   // 学習データの自動送信先(Google Apps Script のウェブアプリURL)。空なら送信しません
 const LEARNERKEY='eitango-kakitori:learner', LOGMETA='eitango-kakitori:logmeta', LOGC='eitango-kakitori:logc:', TESTKEY='eitango-kakitori:tests1';
 const CHUNK=500, MAXCHUNKS=24, CONSOL_DAYS=5;
 const rid=n=>{
@@ -969,6 +969,12 @@ async function rankPanel(){
   $('#rk-refresh').onclick=loadRank;
   await loadRank();
 }
+// 通信に失敗したとき、原因を切り分ける: 端末がオフライン / サーバーに届かない / 届くが応答がおかしい(デプロイ・コード・利用上限)
+async function netHint(){
+  if(typeof navigator!=='undefined'&&navigator.onLine===false)return 'この端末がインターネットにつながっていないようです。';
+  try{await fetch(COLLECT_URL,{mode:'no-cors',cache:'no-store'});return 'サーバーのアドレスには届きますが、正しい応答が返っていません(サーバーのデプロイの設定・コードのエラー・利用の上限などが考えられます)。';}
+  catch(e){return 'サーバーのアドレスに届いていません(学校のネットワークの制限や、アドレス(COLLECT_URL)の違いが考えられます)。'}
+}
 async function loadRank(){
   const body=()=>document.getElementById('rk-body');
   if(body())body().innerHTML='<p class="note">読み込み中…</p>';
@@ -982,7 +988,9 @@ async function loadRank(){
   if(!body())return;
   if(!r.ok){
     if(r.err==='bad_token'){acct.expired=true;saveAcct();home();return}
-    body().innerHTML=`<p class="note" style="color:var(--red)">${esc(AUTHERR[r.err]||'ランキングを読み込めませんでした。')}<br><small>(エラーの種類: ${esc(r.err||'?')}${r.detail?' / '+esc(r.detail):''})</small></p>`;return;
+    const hint=(r.err==='network'||r.err==='timeout')?await netHint():'';
+    if(!body())return;
+    body().innerHTML=`<p class="note" style="color:var(--red)">${esc(AUTHERR[r.err]||'ランキングを読み込めませんでした。')}<br><small>(エラーの種類: ${esc(r.err||'?')}${r.detail?' / '+esc(r.detail):''})${hint?'<br>'+esc(hint):''}</small></p>`;return;
   }
   rankData=r;renderRank();
 }
